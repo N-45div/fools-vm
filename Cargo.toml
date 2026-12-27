@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = ["crates/fools-proto", "crates/fools-store", "crates/fools-host", "crates/fools-guest"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+bytes = "1"
+crc32fast = "1.5"
+fools-host = { path = "crates/fools-host" }
+fools-proto = { path = "crates/fools-proto" }
+fools-store = { path = "crates/fools-store" }
+fuser = { version = "0.23", default-features = false }
+hyper-util = { version = "0.1", features = ["tokio"] }
+libc = "0.2"
+proptest = { version = "1", default-features = false, features = ["std"] }
+prost = "0.14"
+prost-types = "0.14"
+rpds = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = "0.6"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = "0.14"
+tonic-prost = "0.14"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+strip = true

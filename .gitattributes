@@ -1,0 +1,2 @@
+# Scripts run in Linux: keep every text file with LF endings on any system.
+* text=auto eol=lf
