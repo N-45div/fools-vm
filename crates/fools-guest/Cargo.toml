@@ -1,0 +1,25 @@
+[package]
+name = "fools-guest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Foolscap's guest service: a FUSE daemon inside each virtax machine that serves the shared volume and notices when the machine was forked."
+
+[dependencies]
+anyhow.workspace = true
+fools-proto.workspace = true
+fools-store.workspace = true
+fuser.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tokio-stream.workspace = true
+tonic.workspace = true
+
+[dev-dependencies]
+fools-host.workspace = true
+hyper-util.workspace = true
+tower.workspace = true
