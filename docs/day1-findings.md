@@ -1,7 +1,8 @@
 # Day 1: what the platform does
 
-**Run again on 0.1.22 on 2026-12-27: see "What 0.1.22 changed" at the end. Where
-that section differs from the text below, it is the one that holds now.**
+**Run again on 0.1.22 and on 0.1.23, both on 2026-12-27: see "What 0.1.22
+changed" and "On 0.1.23" at the end. Where those sections differ from the text
+below, they are the ones that hold now.**
 
 Measured on 2026-12-25 on virtax 0.1.21, one cluster on one VM of 4 processors
 and 16 GB, itself a container (`systemd-detect-virt` says `docker`). Machines
@@ -276,9 +277,38 @@ no machine running: the worker is drained first and there is no other to take
 them. The cluster raises its rules from 10 to 11 an hour after its last node was
 changed (07:21 UTC that day), after which it cannot go back to 0.1.21.
 
+## On 0.1.23
+
+The cluster was upgraded in place again the same day, 19:37 UTC
+(`virtax-install up` with 0.1.23; no machines were running; the host module of
+0.1.22 stayed loaded). Experiments 1, 2, 3, 3b and 5 were run again once each
+with the day-1 images; 6 was not. Nothing they measure changed, and the release
+notes name no change to host services, guest services, `WhoIs` or the hooks.
+
+The id from `Configure` is as late as on 0.1.22. Milliseconds after the page's
+`time`:
+
+| Fork | first notice, by the page | new address | `Configure` with the new id | hook |
+| --- | --- | --- | --- | --- |
+| 3-fork, a | 17.0 | 53.1 | 80.8 | 98.4 |
+| 3-fork, b | 12.2 | 93.9 | 145.2 | 160.7 |
+| 3b | 12.5 | same address | 73.8 | 86.5 |
+
+Over the six forks of both versions: 74 to 157 ms.
+
+**One limit that shapes later runs** (from the release notes, not run here).
+0.1.23 lets a line of machines, each started from a point of the one before,
+pass 63 ([virtax#2398](https://github.com/boxd-sh/virtax/issues/2398)). But 64
+such machines that all still run keep the newest from being captured,
+hibernated or moved until an older one is gone. A run of many forks must fan out
+from few points or stop the machines it is done with.
+
+The cluster raises its rules from 11 to 12 at 20:42 UTC that day, after which it
+cannot go back to 0.1.22.
+
 ## What remains on the cluster
 
-Since 2026-12-27 the cluster runs the real services (`fools/host:04da6b67cffc`,
+Since 2026-12-27 the cluster runs the real services, on 0.1.23 (`fools/host:04da6b67cffc`,
 `fools/guest:5f6e381fe549`, see `docs/service.md`). Experiments 1 to 6 need the
 day-1 images named below: they use the spike's fixed files and probes, which
 are gone. As it was left on day 1:

@@ -182,7 +182,11 @@ refused and must open its own.
   second, the worker started it again, the log was opened with exactly as many
   commits as the writer had `seen`, and the writer went on after 2.2 s with no
   error. *Does not show:* a fork (refused for now), more than two machines, a
-  worker that loses its disk or its kernel.
+  worker that loses its disk or its kernel. Both were run once more on virtax
+  0.1.23 the same day and every check passed again. After the upgrade and two
+  changes of the service's image the log opened with 8273 commits and no torn end;
+  its count before the upgrade was not written down, so that it lost none is not
+  shown.
 
 A machine's command can start before the mount is there. What it writes to the
 mount's path then goes to the machine's own disk; wait for the mount first (see
