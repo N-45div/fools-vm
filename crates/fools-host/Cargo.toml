@@ -1,0 +1,22 @@
+[package]
+name = "fools-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Foolscap's host service: one per virtax worker, reached by every machine at one address. It holds the versioned file store and serves it to them."
+
+[dependencies]
+anyhow.workspace = true
+fools-proto.workspace = true
+fools-store.workspace = true
+hyper-util.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+tower.workspace = true
+
+[dev-dependencies]
+tokio-stream.workspace = true

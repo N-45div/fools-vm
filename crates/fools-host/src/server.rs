@@ -1,0 +1,149 @@
+//! Speaks the protocol of `fools_proto::wire` with machines. A connection is
+//! known by its own peer address: at its hello the worker is asked which machine
+//! has it, and that answer holds until the connection ends. Every connection is
+//! logged, and why it ended.
+
+use crate::committer::Caller;
+use crate::log::log;
+use crate::volume::Volume;
+use crate::worker::Worker;
+use fools_proto::codec::{length, PREFIX};
+use fools_proto::wire::{Answer, Ask, Question, Refusal, Reply, MAX_TEXT};
+use fools_store::Bytes;
+use std::io::{self, ErrorKind};
+use std::net::SocketAddr;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+
+/// How long a new connection may take to say hello, and an answer to be taken.
+const PROMPT: Duration = Duration::from_secs(10);
+/// How long the worker may take to say who calls. Within a daemon's patience for one answer.
+const WHO: Duration = Duration::from_secs(2);
+/// How long a connection may be silent. One whose machine moved away in a fork
+/// never ends by itself; a daemon whose connection is closed just opens another.
+const IDLE: Duration = Duration::from_secs(3600);
+
+/// Serves for as long as it is polled. Dropped, it ends every connection.
+pub async fn serve(listener: TcpListener, worker: Worker, volume: Volume) {
+    let mut connections = JoinSet::new();
+    for conn in 1.. {
+        let (stream, peer) = loop {
+            tokio::select! {
+                accepted = listener.accept() => match accepted {
+                    Ok(accepted) => break accepted,
+                    // A caller that left before it was accepted, or no descriptors for now: neither ends the service.
+                    Err(error) => {
+                        log!("accept: {error}");
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                },
+                Some(_) = connections.join_next() => {}
+            }
+        };
+        let (worker, volume) = (worker.clone(), volume.clone());
+        connections.spawn(async move {
+            match speak(stream, peer, conn, &worker, &volume).await {
+                Ok(end) => log!("conn {conn} {peer} {end}"),
+                Err(error) => log!("conn {conn} {peer} failed: {error}"),
+            }
+        });
+    }
+}
+
+/// One connection, until its caller closes it or is refused. Returns how it ended.
+async fn speak(mut stream: TcpStream, peer: SocketAddr, conn: u64, worker: &Worker, volume: &Volume) -> io::Result<String> {
+    stream.set_nodelay(true)?;
+    let hello = match next(&mut stream, PROMPT).await? {
+        None => return Ok("closed without a word".into()),
+        Some(Ok(ask)) => ask,
+        Some(Err(why)) => return refuse(&mut stream, 0, Refusal::Protocol(why)).await,
+    };
+    let Question::Hello { session, seen } = hello.body else {
+        return refuse(&mut stream, hello.n, Refusal::Protocol("the first question is not a hello".into())).await;
+    };
+    let who = match timeout(WHO, worker.who_is(peer.ip())).await {
+        Ok(Ok(who)) => who,
+        Ok(Err(why)) => return refuse(&mut stream, hello.n, Refusal::Unplaced(why.chars().take(MAX_TEXT / 4).collect())).await,
+        Err(_) => return refuse(&mut stream, hello.n, Refusal::Unplaced("the worker does not answer".into())).await,
+    };
+    let caller = Caller { conn, session };
+    let (tip, said) = volume.hello(caller, who).await;
+    let branch = match said {
+        Ok(Reply::Hello(attached)) => {
+            let (who, branch) = (&attached.who, attached.branch);
+            log!(
+                "conn {conn} {peer} is {} {:?} from={:?} session={session:032x} mark={} seen={seen} branch={} tip={tip}",
+                who.id,
+                who.name,
+                who.from,
+                hello.mark,
+                branch.0
+            );
+            if seen > tip {
+                log!("conn {conn} {peer} has SEEN version {seen}, which this volume does not have: its log was lost or replaced");
+            }
+            send(&mut stream, Answer { n: hello.n, seq: tip, body: Ok(Reply::Hello(attached)) }).await?;
+            branch
+        }
+        Ok(_) => return Err(io::Error::other("a hello was answered with something else")),
+        Err(refusal) => return refuse(&mut stream, hello.n, refusal).await,
+    };
+
+    let mut answered = 0u64;
+    loop {
+        let ask = match next(&mut stream, IDLE).await? {
+            None => return Ok(format!("closed after {answered} answers")),
+            Some(Ok(ask)) => ask,
+            Some(Err(why)) => return refuse(&mut stream, 0, Refusal::Protocol(why)).await,
+        };
+        let (seq, body) = match ask.body {
+            // Another memory speaks: a fork that was given its parent's address and with it this connection.
+            _ if ask.mark != hello.mark => (0, Err(Refusal::MarkChanged)),
+            Question::Hello { .. } => (0, Err(Refusal::Protocol("a second hello on one connection".into()))),
+            Question::Commit { counter, op, fill } => volume.commit(caller, counter, op, fill).await,
+            read => volume.read(branch, read).await,
+        };
+        match body {
+            // What the volume says, yes or no, is an answer. Any other refusal ends the connection.
+            Ok(_) | Err(Refusal::Volume { .. }) => send(&mut stream, Answer { n: ask.n, seq, body }).await?,
+            Err(refusal) => return refuse(&mut stream, ask.n, refusal).await,
+        }
+        answered += 1;
+    }
+}
+
+/// The next question, `None` if the caller closed the connection instead, or
+/// what is wrong with what it sent.
+async fn next(stream: &mut TcpStream, within: Duration) -> io::Result<Option<Result<Ask, String>>> {
+    let read = async {
+        let mut prefix = [0; PREFIX];
+        if stream.read(&mut prefix[..1]).await? == 0 {
+            return Ok(None);
+        }
+        stream.read_exact(&mut prefix[1..]).await?;
+        let length = match length(prefix) {
+            Ok(length) => length,
+            Err(error) => return Ok(Some(Err(error.to_string()))),
+        };
+        // A buffer of its own and of just this size: the store keeps a write's data in it.
+        let mut payload = vec![0; length];
+        stream.read_exact(&mut payload).await?;
+        Ok(Some(Ask::decode(Bytes::from(payload)).map_err(|error| error.to_string())))
+    };
+    timeout(within, read).await.unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()))
+}
+
+async fn send(stream: &mut TcpStream, answer: Answer) -> io::Result<()> {
+    let bytes = answer.encode()?;
+    timeout(PROMPT, stream.write_all(&bytes)).await.unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()))
+}
+
+/// Says why and ends the connection.
+async fn refuse(stream: &mut TcpStream, n: u64, refusal: Refusal) -> io::Result<String> {
+    let end = format!("REFUSED: {refusal:?}");
+    send(stream, Answer { n, seq: 0, body: Err(refusal) }).await?;
+    Ok(end)
+}
