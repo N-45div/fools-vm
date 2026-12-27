@@ -1,0 +1,249 @@
+#!/bin/bash
+# Plants known bugs in a copy of crates/fools-store, one at a time, and reports
+# whether the crate's tests notice. The real tree is only read.
+#
+#   scripts/mutants              every mutant
+#   scripts/mutants NAME...      only these
+#   scripts/mutants --list       their names
+#
+# Outcomes:
+#   caught         the tests compiled and at least one failed
+#   survived       the tests compiled and all passed
+#   build-error    the mutant does not compile; that is not a catch
+#   pattern-error  the text to replace is not there exactly once
+#   no-verdict     the tests hung, or stopped without naming a failed test
+# Exits non-zero if the unmodified copy fails or for any of the last three.
+#
+# Left out because no test could tell them from the original:
+# - undoing a failed batch in forward order: each step pops the newest record of
+#   its branch, whatever the order;
+# - not releasing the key when a failed branch is undone: the store is poisoned
+#   by then and answers no `branch` call.
+set -uo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+names=() files=() olds=() news=() notes=()
+
+# mutant NAME FILE OLD NEW [WHY-IT-IS-EXPECTED-TO-SURVIVE]
+mutant() {
+    names+=("$1") files+=("$2") olds+=("$3") news+=("$4") notes+=("${5:-}")
+}
+
+no_fsync="expected: no in-process test can see a missing fsync, the page cache answers for the disk"
+
+# ---- mem.rs: branches, versions, operation ids ----
+
+mutant branch-copies-tip mem.rs \
+    'let root = self.state_at(origin)?.clone();' \
+    'self.state_at(origin)?; let root = self.get(parent)?.tip_state().clone();'
+
+mutant no-duplicate-check mem.rs \
+    'if let Some(seq) = b.tip_state().applied(r.id) {' \
+    'if let Some(seq) = b.tip_state().applied(r.id).filter(|_| false) {'
+
+mutant branch-origin-unchecked mem.rs \
+    'return if self.get(existing)?.parent == Some(origin) { Ok(existing) } else { Err(Error::KeyConflict { existing }) };' \
+    'return Ok(existing);'
+
+mutant duplicate-gets-a-made-up-result mem.rs \
+    'let result = first.first().map_or(OpResult::Done, |rec| rec.result);' \
+    'let result = first.first().map_or(OpResult::Done, |_| OpResult::Done);'
+
+mutant failed-commit-not-undone mem.rs \
+    'b.log.pop();' \
+    'let _ = b;'
+
+# ---- state.rs: applying an operation ----
+
+mutant truncate-keeps-page state.rs \
+    'let cut = pages.get(&last).filter(|p| p.len() > keep).map(|p| p.slice(..keep));' \
+    'let cut = pages.get(&last).filter(|p| p.len() > keep).cloned();'
+
+# ---- log.rs: syncing ----
+
+mutant real-fsync-is-a-noop log.rs \
+    'self.file.sync_data()' \
+    'Ok(())' \
+    "$no_fsync"
+
+mutant no-file-sync-at-open log.rs \
+    'file.sync_all()?;' \
+    '' \
+    "$no_fsync"
+
+mutant no-folder-sync-at-open log.rs \
+    'sync_parent(path)?;' \
+    '' \
+    "$no_fsync"
+
+mutant commit-without-sync log.rs \
+    'self.medium.append(&frame).and_then(|()| self.medium.sync())' \
+    'self.medium.append(&frame)'
+
+mutant no-poisoning log.rs \
+    'self.poisoned = true;' \
+    ''
+
+# ---- log.rs: recovery ----
+
+mutant damage-in-the-middle-accepted log.rs \
+    'if !options.salvage && intact_frame_after(file, end)? {' \
+    'if false && !options.salvage && intact_frame_after(file, end)? {'
+
+mutant checksum-without-offset log.rs \
+    'h.update(&offset.to_le_bytes());' \
+    'let _ = offset;'
+
+mutant max-frame-halved log.rs \
+    'const MAX_FRAME: usize = MAX_BATCH_BYTES;' \
+    'const MAX_FRAME: usize = MAX_BATCH_BYTES / 2;'
+
+mutant replayed-outcome-unchecked log.rs \
+    'Ok(got) if got == expect)' \
+    'Ok(got) if got == expect || true)'
+
+mutant replayed-branch-id-unchecked log.rs \
+    'id.0 == mem.branch_count() as u64 && matches!(mem.branch(origin.branch, origin.seq, &key), Ok(got) if got == id)' \
+    'mem.branch(origin.branch, origin.seq, &key).is_ok_and(|_| id.0 < u64::MAX)'
+
+mutant torn-tail-left-in-the-file log.rs \
+    'file.set_len(end)?;' \
+    ''
+
+mutant appends-where-reading-stopped log.rs \
+    'file.seek(SeekFrom::Start(end))?;' \
+    ''
+
+# The two that a crash in the middle of a batch is about: a batch must be all
+# there or not at all.
+mutant recovery-keeps-part-of-a-batch log.rs \
+    'if checksum(at, &payload) != sum {' \
+    'if checksum(at, &payload) != sum {
+            // Keep the entries of the damaged frame that still parse.
+            let mut part = Bytes::from(payload);
+            while !part.is_empty() {
+                if let Some(entries) = codec::entries(part.clone()) {
+                    for entry in entries {
+                        restore(mem, recovery, entry);
+                    }
+                    break;
+                }
+                part.truncate(part.len() - 1);
+            }'
+
+mutant batch-is-a-frame-per-record log.rs \
+    'if let Err(e) = self.persist(&payload) {
+                for branch in added.into_iter().rev() {' \
+    'let mut written = Ok(());
+            for entry in codec::entries(Bytes::from(payload)).unwrap_or_default() {
+                let mut one = Vec::new();
+                if let Entry::Commit { branch, record } = &entry {
+                    codec::put_commit(&mut one, *branch, record);
+                }
+                written = written.and_then(|()| self.persist(&one));
+            }
+            if let Err(e) = written {
+                for branch in added.into_iter().rev() {'
+
+mutant duplicates-logged-again log.rs \
+    'if matches!(&done, Ok(c) if !c.duplicate) {' \
+    'if done.is_ok() {'
+
+mutant branch-not-logged log.rs \
+    'if self.mem.branch_count() > before {' \
+    'if self.mem.branch_count() > before + 1 {'
+
+# ---- codec.rs ----
+
+mutant session-id-cut-to-64-bits codec.rs \
+    'out.extend_from_slice(&r.id.session.to_le_bytes());' \
+    'out.extend_from_slice(&u128::from(r.id.session as u64).to_le_bytes());'
+
+# ---- running them ----
+
+if [ "${1:-}" = --list ]; then
+    printf '%s\n' "${names[@]}"
+    exit
+fi
+for want in "$@"; do
+    [[ " ${names[*]} " == *" $want "* ]] || { echo "mutants: no mutant named $want" >&2; exit 2; }
+done
+
+work=$(mktemp -d "$HOME/fools-mutants.XXXXXX") || exit 2
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/tree"
+cp "$root/Cargo.toml" "$root/Cargo.lock" "$work/tree/"
+cp -r "$root/crates" "$work/tree/"
+src=$work/tree/crates/fools-store/src
+cp -r "$src" "$work/original"
+export CARGO_TARGET_DIR=$work/target CARGO_TERM_COLOR=never
+cd "$work/tree" || exit 2
+
+# Runs the suite on the copy. Sets `outcome` and `failed`, the failed tests.
+run_tests() {
+    failed=
+    if ! cargo test --locked -p fools-store --no-run >"$work/out" 2>&1; then
+        outcome=build-error
+        return
+    fi
+    timeout 600 cargo test --locked -p fools-store --no-fail-fast >"$work/out" 2>"$work/err"
+    local status=$?
+    failed=$(sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' "$work/out" | sort -u | paste -sd ' ')
+    if [ $status -eq 0 ]; then
+        outcome=survived
+    elif [ $status -ne 124 ] && [ -n "$failed" ]; then
+        outcome=caught
+    else
+        outcome=no-verdict
+    fi
+}
+
+# Replaces the one occurrence of $2 in file $1 by $3; fails if there is not one.
+replace_once() {
+    local text rest
+    text=$(<"$1")
+    rest=${text//"$2"/}
+    [ $((${#text} - ${#rest})) -eq ${#2} ] || return 1
+    printf '%s\n' "${text/"$2"/"$3"}" >"$1"
+}
+
+run_tests
+if [ "$outcome" != survived ]; then
+    cat "$work/out" "$work/err" 2>/dev/null | tail -40
+    echo "mutants: the unmodified copy is not green ($outcome): $failed" >&2
+    exit 1
+fi
+echo "unmodified copy: green, $(awk '/^test result/ { n += $4 } END { print n }' "$work/out") tests"
+echo
+
+caught=0 total=0 bad=0 survivors=()
+printf '%-36s %-14s %s\n' MUTANT OUTCOME 'FAILED TESTS, OR A NOTE'
+for i in "${!names[@]}"; do
+    name=${names[$i]}
+    [ $# -eq 0 ] || [[ " $* " == *" $name "* ]] || continue
+    total=$((total + 1))
+    file=$src/${files[$i]}
+    if replace_once "$file" "${olds[$i]}" "${news[$i]}"; then
+        run_tests
+    else
+        outcome=pattern-error failed=
+    fi
+    # A plain copy gets a new timestamp, so cargo sees the file change back.
+    cp "$work/original/${files[$i]}" "$file"
+    note=$failed
+    case $outcome in
+        caught) caught=$((caught + 1)) ;;
+        survived) survivors+=("$name") note=${notes[$i]:-NOT EXPECTED} ;;
+        pattern-error) bad=$((bad + 1)) note="pattern not found or ambiguous in ${files[$i]}" ;;
+        build-error) bad=$((bad + 1)) note=$(grep -m1 '^error' "$work/out") ;;
+        *) bad=$((bad + 1)) note="failed tests named: ${failed:-none}" ;;
+    esac
+    printf '%-36s %-14s %s\n' "$name" "$outcome" "$note"
+done
+
+echo
+echo "caught $caught of $total; survivors: ${survivors[*]:-none}"
+if [ $bad -gt 0 ]; then
+    echo "$bad without a verdict (build-error, pattern-error or no-verdict)"
+    exit 1
+fi
