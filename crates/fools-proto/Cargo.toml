@@ -1,0 +1,22 @@
+[package]
+name = "fools-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "What Foolscap's services speak: virtax's init and hosted protocols (vendored), the guest daemon's own calls, and the protocol between a machine and its host service."
+
+[dependencies]
+fools-store.workspace = true
+libc.workspace = true
+prost.workspace = true
+prost-types.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[build-dependencies]
+protox = "0.10"
+tonic-prost-build = "0.14"

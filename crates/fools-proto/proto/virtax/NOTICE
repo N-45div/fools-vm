@@ -1,0 +1,8 @@
+These .proto files are copied unmodified from Virtax release 0.1.21
+(https://github.com/boxd-sh/virtax, tag v0.1.21; guest/init/proto, cluster/proto
+and machine/proto). They are licensed under Apache-2.0, as that repository's
+REUSE.toml says; the licence text is in this repository's LICENSE.
+
+Virtax
+Copyright (c) 2026 Azin Tech Operating Company B.V.
+Required Notice: Copyright (c) 2026 Azin Tech Operating Company B.V.

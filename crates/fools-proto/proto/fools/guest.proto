@@ -1,0 +1,20 @@
+// Foolscap's own calls on the guest daemon, reached with `vx machine call`.
+syntax = "proto3";
+
+package fools.guest;
+
+service Daemon {
+  // What the daemon knows now, as JSON.
+  rpc Status(TextRequest) returns (TextAnswer);
+  // Everything it has seen happen, one line each.
+  rpc Events(TextRequest) returns (TextAnswer);
+  // Ends the daemon at once and leaves its mount behind, as a crash would. Init starts it again.
+  // For the experiments: nothing in the machine can signal the daemon.
+  rpc Crash(TextRequest) returns (TextAnswer);
+}
+
+message TextRequest {}
+
+message TextAnswer {
+  string text = 1;
+}

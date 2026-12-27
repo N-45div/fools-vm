@@ -1,0 +1,146 @@
+//! What a guest daemon and its host service say to each other over TCP: the
+//! messages. Their bytes are in [`crate::codec`].
+//!
+//! The daemon asks, the host answers, one question at a time on a connection.
+//! The first question is [`Question::Hello`] and only the first. Every question
+//! carries the `mark` of the memory it was asked in, and every answer the
+//! version of the volume it speaks of.
+
+use fools_store::{Attr, BranchId, Bytes, DirEntry, Ino, Op, OpResult, Seq};
+
+/// The port `fools-host` listens on unless its config says otherwise.
+pub const PORT: u16 = 7070;
+
+/// The version of this protocol; a host refuses any other.
+pub const VERSION: u16 = 1;
+
+/// The most file bytes, or bytes of directory entries, in one message.
+pub const MAX_DATA: usize = 1 << 20;
+
+/// The longest message, without its length: the most data and room for the rest.
+pub const MAX_FRAME: usize = MAX_DATA + 4096;
+
+/// The longest text (an id, a reason) in a message.
+pub const MAX_TEXT: usize = 1024;
+
+/// A question of the daemon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    /// The caller's own count, given back in the answer.
+    pub n: u64,
+    /// The comeback page's `sequence`: how often the memory this was asked in was
+    /// carried on from a point. It tells a fork that speaks on its parent's connection.
+    pub mark: u64,
+    pub body: Question,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Question {
+    /// Opens a connection for `session`; it replaces the session's earlier one.
+    Hello {
+        session: u128,
+        /// The highest version any answer has told this daemon.
+        seen: Seq,
+    },
+    Lookup {
+        parent: Ino,
+        name: Bytes,
+    },
+    Getattr {
+        ino: Ino,
+    },
+    /// One page of a directory, in byte order of name.
+    Readdir {
+        ino: Ino,
+        /// Absent for the first page, which is of the newest version. Then that
+        /// page's version and its last name, so that all pages are of one version.
+        after: Option<(Seq, Bytes)>,
+    },
+    /// At most [`MAX_DATA`] bytes.
+    Read {
+        ino: Ino,
+        offset: u64,
+        size: u32,
+    },
+    /// An operation of the connection's session, sent again under the same counter
+    /// until it is answered.
+    Commit {
+        counter: u64,
+        op: Op,
+        fill: Fill,
+    },
+}
+
+/// What the host fills into an operation as it commits it, because the machine
+/// cannot know it: its clock jumps in a fork, and what it last heard of a file's
+/// size may be old.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Fill {
+    /// The access time of a `SetAttr`: the present.
+    pub atime: bool,
+    /// The modification time of a `SetAttr`: the present.
+    pub mtime: bool,
+    /// The offset of a `Write`: the file's end.
+    pub end: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// The question's.
+    pub n: u64,
+    /// The version this was answered from; for a commit, the one it made. 0 in a
+    /// refusal that says nothing of the volume.
+    pub seq: Seq,
+    pub body: Result<Reply, Refusal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    Hello(Attached),
+    Attr(Attr),
+    Entries {
+        entries: Vec<DirEntry>,
+        /// Whether names after the last of these are left.
+        more: bool,
+    },
+    Data(Bytes),
+    Committed {
+        result: OpResult,
+        /// The host had it already; this is what it returned the first time.
+        duplicate: bool,
+        /// Of the inode made or changed, as of this version, where the kernel wants it.
+        attr: Option<Attr>,
+    },
+}
+
+/// What a hello tells the daemon of itself. The answer's `seq` is the branch's tip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    pub who: Who,
+    pub branch: BranchId,
+}
+
+/// The machine the worker says has the caller's address.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Who {
+    pub id: String,
+    pub name: String,
+    /// The point the machine was started from; the cluster forgets it once the machine runs.
+    pub from: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The volume says no: an answer like any other, final.
+    Volume { errno: i32, why: String },
+    /// The session has a newer connection. Nothing was done.
+    Fenced,
+    /// The question was asked in other memory than the connection's hello. Nothing was done.
+    MarkChanged,
+    /// The session belongs to another machine than the caller, who is given: a fork.
+    OtherMachine(Who),
+    /// The worker does not say which machine calls.
+    Unplaced(String),
+    /// Not this protocol, or not in its order.
+    Protocol(String),
+}
