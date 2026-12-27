@@ -1,0 +1,13 @@
+#!/bin/bash
+# Builds both services as static programs: virtax runs them on the worker's and
+# the machine's own root, which have no libraries to count on.
+. "$(dirname "$0")/lib.sh"
+cd "$root"
+cargo build --release --target "$target" -p fools-guest -p fools-host
+for program in fools-guest fools-host; do
+    if readelf -l "$binaries/$program" | grep -q INTERP; then
+        echo "build: $program is not static" >&2
+        exit 1
+    fi
+    ls -l "$binaries/$program"
+done

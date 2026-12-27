@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Writes an OCI image layout of one layer holding one program, /bin/NAME, as
+its entrypoint: oci-image PROGRAM DIRECTORY. The same program gives the same
+digests. Prints the first 12 digits of the program's sha256, for a tag."""
+
+import gzip
+import hashlib
+import io
+import json
+import pathlib
+import sys
+import tarfile
+
+program, directory = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+blobs = directory / "blobs" / "sha256"
+blobs.mkdir(parents=True)
+
+
+def blob(data, media):
+    digest = hashlib.sha256(data).hexdigest()
+    (blobs / digest).write_bytes(data)
+    return {"mediaType": media, "digest": f"sha256:{digest}", "size": len(data)}
+
+
+def as_json(value):
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
+content = program.read_bytes()
+layer = io.BytesIO()
+with tarfile.open(fileobj=layer, mode="w") as tar:
+    folder = tarfile.TarInfo("bin")
+    folder.type, folder.mode = tarfile.DIRTYPE, 0o755
+    tar.addfile(folder)
+    file = tarfile.TarInfo(f"bin/{program.name}")
+    file.mode, file.size = 0o755, len(content)
+    tar.addfile(file, io.BytesIO(content))
+plain = layer.getvalue()
+
+config = as_json({
+    "architecture": "amd64",
+    "os": "linux",
+    "config": {"Entrypoint": [f"/bin/{program.name}"]},
+    "rootfs": {"type": "layers", "diff_ids": ["sha256:" + hashlib.sha256(plain).hexdigest()]},
+})
+manifest = as_json({
+    "schemaVersion": 2,
+    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+    "config": blob(config, "application/vnd.oci.image.config.v1+json"),
+    "layers": [blob(gzip.compress(plain, mtime=0), "application/vnd.oci.image.layer.v1.tar+gzip")],
+})
+index = {"schemaVersion": 2, "manifests": [blob(manifest, "application/vnd.oci.image.manifest.v1+json")]}
+(directory / "index.json").write_bytes(as_json(index))
+(directory / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
+print(hashlib.sha256(content).hexdigest()[:12])

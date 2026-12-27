@@ -1,0 +1,32 @@
+#!/bin/bash
+# Makes an image of each service and copies it into the registry on the VM
+# (FOOLS_REGISTRY, 127.0.0.1:5000 there), tagged by the program's hash, so a
+# changed program is always a new image to the worker. Prints the tables
+# cluster.toml needs; apply them with `virtax-install up`. Run ./build first.
+. "$(dirname "$0")/lib.sh"
+registry=${FOOLS_REGISTRY:-127.0.0.1:5000}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+declare -A tag
+for program in fools-guest fools-host; do
+    tag[$program]=$("$root/scripts/oci-image" "$binaries/$program" "$work/$program")
+done
+tar -C "$work" -cf - fools-guest fools-host | on_vm "
+    set -eu
+    work=\$(mktemp -d); trap 'rm -rf \"\$work\"' EXIT
+    tar -C \"\$work\" -xf -
+    skopeo copy -q --dest-tls-verify=false oci:\$work/fools-guest docker://$registry/fools/guest:${tag[fools-guest]}
+    skopeo copy -q --dest-tls-verify=false oci:\$work/fools-host docker://$registry/fools/host:${tag[fools-host]}"
+cat <<TABLES
+[[cluster.host_services]]
+name = "fools-host"
+at = "169.254.77.1"
+image = "$registry/fools/host:${tag[fools-host]}"
+config = { port = 7070 }
+
+[[cluster.guest_services]]
+name = "fools-guest"
+image = "$registry/fools/guest:${tag[fools-guest]}"
+command = ["/bin/fools-guest", "serve"]
+hooks = ["before-capture", "after-start-from-point", "after-wake"]
+TABLES
