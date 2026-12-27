@@ -1,0 +1,16 @@
+[package]
+name = "fools-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version = "1.89"
+description = "A versioned, branchable, crash-safe file store: the storage engine behind Foolscap."
+
+[dependencies]
+bytes.workspace = true
+crc32fast.workspace = true
+rpds.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
