@@ -975,8 +975,8 @@ struct Point {
     mark: u64,
     /// What had reached the daemon by then. A fork of the point must be cut there; the memory is not asked.
     heard: Heard,
-    /// The operation its thread was waiting for, and the session it had sent it in.
-    in_flight: Option<(u128, u64, Op)>,
+    /// The operation its thread was waiting for, what it left to the host, and the session it had sent it in.
+    in_flight: Option<(u128, u64, Op, Fill)>,
 }
 
 /// One machine: its daemon, calling over a proxy that loses messages and at times takes a point
@@ -1011,12 +1011,12 @@ impl Machine {
                 (Arc::clone(&mark), Arc::clone(&heard), Arc::clone(&caught), Arc::clone(&daemon), Arc::clone(&dice), Arc::clone(&lost));
             move |question: &Question, session: Option<u128>| {
                 let in_flight = match question {
-                    Question::Commit { counter, op, .. } => {
+                    Question::Commit { counter, op, fill } => {
                         let odds = if lost.lock().unwrap().1 { 2 } else { 16 };
                         if dice.lock().unwrap().roll(odds) != 0 {
                             return;
                         }
-                        Some((session.expect("an operation on a connection without a hello"), *counter, op.clone()))
+                        Some((session.expect("an operation on a connection without a hello"), *counter, op.clone(), *fill))
                     }
                     // A memory that was never told who it is: copies of it have no past.
                     Question::Hello { .. } if heard.lock().unwrap().is_none() => {
@@ -1078,14 +1078,25 @@ impl Machine {
     }
 }
 
-fn point(n: u8, client: &Client, mark: &AtomicU64, heard: Heard, in_flight: Option<(u128, u64, Op)>) -> Point {
+fn point(n: u8, client: &Client, mark: &AtomicU64, heard: Heard, in_flight: Option<(u128, u64, Op, Fill)>) -> Point {
     let nowhere = Options { host: SocketAddr::from(([127, 0, 0, 1], 1)), local: None, patience: Duration::ZERO };
     let mark = mark.load(Ordering::SeqCst);
     Point { n, memory: client.carried_on(nowhere, move || mark, Arc::new(Events::default())), mark, heard, in_flight }
 }
 
-/// What a client was told of an operation of its.
-type Said = (Op, Result<(u64, OpResult), Fault>);
+/// What a client was told of an operation of its, with what it left to the host.
+type Said = ((Op, Fill), Result<(u64, OpResult), Fault>);
+
+/// An append: a write that the host puts where its file ends.
+const END: Fill = Fill { atime: false, mtime: false, end: true };
+
+/// The operation as the host fills it in, where its file is `size` bytes long just before it.
+fn filled(op: &Op, fill: Fill, size: u64) -> Op {
+    match op {
+        Op::Write { ino, data, .. } if fill.end => Op::Write { ino: *ino, offset: size, data: data.clone() },
+        other => other.clone(),
+    }
+}
 
 /// What the clients were told and where each machine must be.
 #[derive(Default)]
@@ -1100,17 +1111,20 @@ struct Book {
     /// is started a second time from its point is counted once.
     in_flight: usize,
     inherited: usize,
+    /// How many of the operations in flight were appends.
+    appends: usize,
 }
 
 impl Book {
     /// Lets a machine do an operation, a new one or one that was in flight in a session, and notes what it was told.
     /// Returns whether it was one in flight that the machine's branch had from before its cut.
-    fn does(book: &Mutex<Self>, machine: &Machine, in_flight: Option<(u128, u64)>, op: Op) -> bool {
+    fn does(book: &Mutex<Self>, machine: &Machine, in_flight: Option<(u128, u64)>, op: Op, fill: Fill) -> bool {
         let client = &machine.client;
         let counter = in_flight.map(|(_, counter)| counter);
-        let done = match in_flight {
-            Some((session, counter)) => client.commit_as(session, counter, op.clone(), Fill::default()),
-            None => client.commit(op.clone()),
+        let done = match (in_flight, &op) {
+            (Some((session, counter)), _) => client.commit_as(session, counter, op.clone(), fill),
+            (None, Op::Write { ino, data, .. }) if fill == END => client.append(*ino, data),
+            (None, _) => client.commit(op.clone()),
         };
         assert!(!matches!(done, Err(Fault::GaveUp(_) | Fault::Refused(_))), "{op:?}: {done:?}");
         let mut book = book.lock().unwrap();
@@ -1118,14 +1132,15 @@ impl Book {
         assert_eq!((attached(client).branch, attached(client).origin), place, "machine {}", machine.n);
         let inherited = matches!((counter, &done, place), (Some(_), Ok(done), (_, Some(cut))) if done.seq <= cut.seq);
         assert_eq!(client.collisions(), 0, "machine {}", machine.n);
-        // What it began itself is in its own session, which it has by now: no machine here has more than one thread.
-        let id = (place.0, in_flight.map_or_else(|| own(client), |(session, _)| session), client.counter());
-        assert!(counter.is_none_or(|counter| counter == id.2));
+        // What it began itself is in its own session, which it has by now: no machine here has more than one thread
+        // at a time. One that was under way at the capture is under its own number; the copy may have begun more since.
+        let id = (place.0, in_flight.map_or_else(|| own(client), |(session, _)| session), counter.unwrap_or_else(|| client.counter()));
+        assert!(counter.is_none_or(|counter| counter <= client.counter()));
         if in_flight.is_none() {
             let owner = *book.owners.entry(id.1).or_insert(machine.run);
             assert_eq!(owner, machine.run, "machine {}: session {:032x} is another run's as well", machine.n, id.1);
         }
-        let said = (op, done.map(|done| (done.seq, done.result)));
+        let said = ((op, fill), done.map(|done| (done.seq, done.result)));
         match book.told.entry(id) {
             Entry::Vacant(free) => {
                 free.insert(said);
@@ -1163,13 +1178,19 @@ impl Book {
             assert!(before.is_none_or(|before| before == place), "machine {n} again: {before:?}, now {place:?}");
             before.is_none()
         };
-        if let Some((session, counter, op)) = &from.in_flight {
-            let inherited = Self::does(book, &machine, Some((*session, *counter)), op.clone());
+        if let Some((session, counter, op, fill)) = &from.in_flight {
+            // At times another thread of the copy appends to the file first, and the append under way lands
+            // further on in the fork than in the parent: one operation all the same.
+            if let (Op::Write { ino, .. }, true) = (op, *fill == END && seed.is_multiple_of(2)) {
+                Self::does(book, &machine, None, Op::Write { ino: *ino, offset: 0, data: b"first".to_vec().into() }, END);
+            }
+            let inherited = Self::does(book, &machine, Some((*session, *counter)), op.clone(), *fill);
             // A second run sends the same operation again: one fork, one operation in flight.
             if first {
                 let mut book = book.lock().unwrap();
                 book.in_flight += 1;
                 book.inherited += usize::from(inherited);
+                book.appends += usize::from(*fill == END);
             }
         }
         machine
@@ -1203,11 +1224,17 @@ impl Book {
             let mut replay = MemStore::new();
             for (seq, record) in (1..).zip(&history) {
                 assert_eq!(record.seq, seq);
+                // Where a file ends just before the record, for an append.
+                let size = |ino| replay.getattr(Version { branch: MAIN, seq: seq - 1 }, ino).map_or(0, |attr| attr.size);
+                let told = self.told.get(&(branch.id, record.id.session, record.id.counter));
+                let asked = told.map(|((op, fill), _)| match op {
+                    Op::Write { ino, .. } => filled(op, *fill, size(*ino)),
+                    other => other.clone(),
+                });
                 let request = Request { branch: MAIN, id: record.id, time_ns: record.time_ns, op: record.op.clone() };
                 let again = replay.commit(request).unwrap();
                 assert_eq!((again.seq, again.result, again.duplicate), (record.seq, record.result, false), "{branch:?}: {:?}", record.id);
-                let told = self.told.get(&(branch.id, record.id.session, record.id.counter));
-                if let Some((op, said)) = told {
+                if let (Some((_, said)), Some(op)) = (told, &asked) {
                     assert_eq!((op, said), (&record.op, &Ok((record.seq, record.result))), "{branch:?}: {:?}", record.id);
                     found.insert((branch.id, record.id.session, record.id.counter));
                 }
@@ -1240,10 +1267,21 @@ struct Tale {
     depth: usize,
     in_flight: usize,
     inherited: usize,
+    appends: usize,
     restarts: usize,
     wakes: usize,
     crashes: usize,
     committed: Vec<Vec<(Op, OpResult)>>,
+}
+
+/// Any operation, or now and then an append to a file of the root, which the host puts where the file ends.
+fn any_question(client: &Client, dice: &mut Dice) -> (Op, Fill) {
+    if dice.roll(4) != 0 {
+        return (any_op(client, dice), Fill::default());
+    }
+    let name = ["a", "b", "c", "d"][dice.roll(4) as usize];
+    let ino = client.lookup(ROOT_INO, name.as_bytes()).map_or(ROOT_INO, |attr| attr.ino);
+    (Op::Write { ino, offset: 0, data: vec![dice.roll(256) as u8; 1 + dice.roll(3000) as usize].into() }, END)
 }
 
 /// One thing after another, so that the seed alone decides what happens.
@@ -1311,8 +1349,8 @@ fn story(seed: u64, steps: usize) -> Tale {
                 assert_eq!(listed, there.iter().map(|entry| String::from_utf8_lossy(&entry.name).into_owned()).collect::<Vec<_>>());
             }
             _ => {
-                let op = any_op(&machine.client, &mut dice);
-                Book::does(&book, machine, None, op);
+                let (op, fill) = any_question(&machine.client, &mut dice);
+                Book::does(&book, machine, None, op, fill);
             }
         }
         for machine in &machines {
@@ -1325,7 +1363,7 @@ fn story(seed: u64, steps: usize) -> Tale {
     book.check(&host);
     tale.committed =
         (host.branches().iter()).map(|branch| host.history_of(branch.id).into_iter().map(|record| (record.op, record.result)).collect()).collect();
-    Tale { depth: book.depth(), in_flight: book.in_flight, inherited: book.inherited, ..tale }
+    Tale { depth: book.depth(), in_flight: book.in_flight, inherited: book.inherited, appends: book.appends, ..tale }
 }
 
 /// `FOOLS_SEED` runs one seed, `FOOLS_SEEDS` that many from 1 on; without either, eight.
@@ -1343,14 +1381,15 @@ fn every_branch_tells_what_its_clients_were_told() {
     let sum = |of: fn(&Tale) -> usize| tales.iter().map(of).sum::<usize>();
     let (forks, untold, again) = (sum(|tale| tale.forks), sum(|tale| tale.untold), sum(|tale| tale.again));
     let (in_flight, inherited) = (sum(|tale| tale.in_flight), sum(|tale| tale.inherited));
+    let appends = sum(|tale| tale.appends);
     let (restarts, wakes, crashes) = (sum(|tale| tale.restarts), sum(|tale| tale.wakes), sum(|tale| tale.crashes));
     let depth = tales.iter().map(|tale| tale.depth).max().unwrap();
     let said = format!(
         "{forks} forks, {untold} of a memory never told who it is, {again} started again from their point, {in_flight} with an operation \
-         in flight, {inherited} of these seen unknowingly, up to {depth} in a row; {restarts} restarts, {wakes} wakes, {crashes} crashes"
+         in flight, {appends} of them appends, {inherited} of these seen unknowingly, up to {depth} in a row; {restarts} restarts, {wakes} wakes, {crashes} crashes"
     );
     eprintln!("{} runs: {said}", tales.len());
-    let few = forks < 80 || untold < 10 || again < 20 || in_flight < 30 || inherited < 3 || depth < 3;
+    let few = forks < 80 || untold < 10 || again < 20 || in_flight < 30 || appends < 10 || inherited < 3 || depth < 3;
     let tame = tales.len() >= 8 && (few || restarts < 20 || wakes < 20 || crashes < 10);
     assert!(!tame, "too tame: {said}");
 }
@@ -1370,8 +1409,8 @@ fn branches_hold_also_when_all_happens_at_once() {
     fn live(machine: Machine, mut dice: Dice, host: SocketAddr, book: Arc<Mutex<Book>>, next: Arc<AtomicU8>, ended: Arc<AtomicBool>) {
         let mut children = Vec::new();
         while !ended.load(Ordering::SeqCst) {
-            let op = any_op(&machine.client, &mut dice);
-            Book::does(&book, &machine, None, op);
+            let (op, fill) = any_question(&machine.client, &mut dice);
+            Book::does(&book, &machine, None, op, fill);
             if dice.roll(16) == 0 {
                 let point = machine.point();
                 machine.caught.lock().unwrap().push(point);

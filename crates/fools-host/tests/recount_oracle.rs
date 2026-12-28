@@ -625,3 +625,71 @@ fn operations_that_differ_in_one_file_directory_or_mode_alone_are_two() {
     // And one operation told twice is one.
     assert!(!told_apart(set(2), set(2)));
 }
+
+/// Would catch: random volumes too tame to judge the rule by, where what the rule is for is rare:
+/// an id whose writes are each at their file's end, at offsets that differ, that one question
+/// gives; an id of four records or more; a setattr with both times. The guards above count records
+/// in general: with every write sent again at the first one's offset unless the dice give another,
+/// the tests above all passed, on 12 such ids in twenty thousand volumes where there are 365.
+#[test]
+fn the_random_volumes_have_what_the_rule_is_for() {
+    let (mut elsewhere, mut four, mut both) = (0, 0, 0);
+    for seed in 1..=seeds() {
+        let store = volume(seed);
+        for records in by_id(&store).values().filter(|records| records.len() > 1) {
+            four += usize::from(records.len() > 3);
+            both += records.iter().filter(|(_, record)| matches!(record.op, Op::SetAttr { atime_ns: Some(_), mtime_ns: Some(_), .. })).count();
+            let ends: Vec<Option<u64>> = records
+                .iter()
+                .map(|(branch, record)| match record.op {
+                    Op::Write { ino, offset, .. } => {
+                        let end = store.getattr(Version { branch: *branch, seq: record.seq - 1 }, ino).ok().map(|attr| attr.size);
+                        end.filter(|&end| end == offset)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let apart = ends.iter().all(Option::is_some) && ends.iter().any(|end| *end != ends[0]);
+            elsewhere += usize::from(apart && one_for_all(&store, records));
+        }
+    }
+    eprintln!(
+        "{elsewhere} ids whose writes are each at their end at offsets that differ, {four} of four records or more, {both} setattrs with both times"
+    );
+    let enough = (seeds() / 200).max(1) as usize;
+    assert!(elsewhere >= enough && four >= enough && both >= enough, "too tame: {elsewhere}, {four}, {both}");
+}
+
+/// Would catch: a recount that tells as many faults as the oracle finds records it cannot take, but
+/// of other records: the count above alone would pass it. Each fault names the branch and the
+/// version of the record it is told of; they must be those the oracle cannot take.
+#[test]
+fn the_recount_tells_the_very_records_that_no_question_gives_with_those_taken_before_them() {
+    let mut wrong = Vec::new();
+    for seed in 1..=seeds() / 4 {
+        let store = volume(seed);
+        let mut expected = Vec::new();
+        for records in by_id(&store).values() {
+            let mut taken = vec![records[0].clone()];
+            for record in &records[1..] {
+                taken.push(record.clone());
+                if !one_for_all(&store, &taken) {
+                    let (branch, record) = taken.pop().unwrap();
+                    expected.push((branch.0, record.seq));
+                }
+            }
+        }
+        let place = |fault: &String| {
+            let branch = fault.strip_prefix("branch ")?.split([' ', ':']).next()?.parse::<u64>().ok()?;
+            let seq = fault.split(" is at version ").nth(1)?.split(' ').next()?.parse::<u64>().ok()?;
+            Some((branch, seq))
+        };
+        let mut said: Vec<(u64, u64)> = check(&store).unwrap().faults.iter().map(|fault| place(fault).unwrap_or((u64::MAX, 0))).collect();
+        expected.sort_unstable();
+        said.sort_unstable();
+        if said != expected {
+            wrong.push(format!("seed {seed}: the recount told {said:?}, the oracle {expected:?}\n{}", told(&store)));
+        }
+    }
+    assert!(wrong.is_empty(), "{} volumes disagree; the first:\n{}", wrong.len(), wrong[0]);
+}
