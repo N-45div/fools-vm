@@ -277,6 +277,36 @@ mutant recount-accepts-a-history-that-ends-early check.rs \
         if false {
             faults.add('
 
+# The one promise of the service the store cannot see: one id, one operation, on both
+# sides of a cut.
+mutant recount-does-not-compare-the-two-sides-of-a-cut check.rs \
+    'if !alike(&mine.op, &record.op) {' \
+    'if !alike(&mine.op, &record.op) && false {'
+
+# The store would write its header into the file and call it an empty log.
+mutant recount-opens-a-file-shorter-than-a-header check.rs \
+    'head.len() == HEADER,' \
+    'true,'
+
+mutant recount-takes-old-sessions-from-the-whole-history check.rs \
+    'if record.seq <= cut {
+                before.insert(record.id.session);
+            } else {' \
+    'before.insert(record.id.session);
+            if record.seq > cut {'
+
+mutant recount-counts-the-sessions-of-the-whole-history check.rs \
+    'if record.seq <= cut {
+                before.insert(' \
+    'sessions.insert(record.id.session);
+            if record.seq <= cut {
+                before.insert('
+
+# The branch that holds the volume's name: nobody may be on it.
+mutant recount-accepts-commits-on-the-branch-of-the-name check.rs \
+    'if info.parent != Some(Version { branch: BranchId::MAIN, seq: 0 }) || info.tip != 0 {' \
+    'if info.parent != Some(Version { branch: BranchId::MAIN, seq: 0 }) && info.tip != 0 {'
+
 # ---- the service: the daemon ----
 
 crate=fools-guest
