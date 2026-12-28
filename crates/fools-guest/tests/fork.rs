@@ -14,17 +14,18 @@ mod play;
 #[path = "common/proxy.rs"]
 mod proxy;
 
-use common::{address, client, fork, Host};
+use common::{address, client, fork, Host, Machines};
 use fools_guest::client::{Changes, Client, Done, Fault, Options, Time};
 use fools_guest::events::Events;
-use fools_proto::wire::{Attached, Fill, Question, Refusal, Reply, Was};
-use fools_store::{BranchId, MemStore, Op, OpId, OpResult, Record, Request, Store, Version, ROOT_INO};
+use fools_proto::wire::{Answer, Attached, Fill, Question, Refusal, Reply, Was};
+use fools_store::{BranchId, MemStore, Op, OpId, OpResult, Record, Request, Seq, Store, Version, ROOT_INO};
 use play::{any_op, create, names, unlink, Dice, Raw, LONG};
 use proxy::{Door, Fate};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 const MAIN: BranchId = BranchId::MAIN;
@@ -516,16 +517,26 @@ fn an_operation_already_sent_stays_in_its_session_when_the_daemon_takes_another(
     let host = Host::start("two-threads");
     let first = host.client(2);
     first.commit(create("x")).unwrap();
-    let (ready, lost) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-    let (lose, tell) = (Arc::clone(&lost), Arc::clone(&ready));
+    let (tried, collided) = (AtomicBool::new(false), Arc::new(AtomicBool::new(false)));
+    let told = Arc::clone(&collided);
+    let (done, was_done) = mpsc::channel();
+    let ended = done.clone();
     let third = |question: &Question| matches!(question, Question::Commit { counter: 3, .. });
+    // The order is the proxy's, not the threads' luck: the third operation is done and its answer lost, and
+    // it gets through again only once the other thread was told of the collision.
     let through = proxy::start_with(
         host.at,
-        move |ask| if third(&ask.body) && !lose.swap(true, Ordering::SeqCst) { Fate::LoseAnswer } else { Fate::Pass },
-        move |ask, _| {
-            if third(&ask.body) && !tell.swap(true, Ordering::SeqCst) {
-                // The other thread comes to wait for the connection meanwhile.
-                std::thread::sleep(Duration::from_millis(200));
+        move |ask| match &ask.body {
+            body if third(body) && !tried.swap(true, Ordering::SeqCst) => Fate::LoseAnswer,
+            body if third(body) && !told.load(Ordering::SeqCst) => Fate::LoseQuestion,
+            _ => Fate::Pass,
+        },
+        move |ask, answer| {
+            if third(&ask.body) {
+                let _ = done.send(());
+            }
+            if matches!(ask.body, Question::Commit { counter: 2, .. }) && answer.body == Err(Refusal::Collision) {
+                collided.store(true, Ordering::SeqCst);
             }
         },
     );
@@ -534,10 +545,14 @@ fn an_operation_already_sent_stays_in_its_session_when_the_daemon_takes_another(
     let session = own(&older);
     let mkdir = Op::Mkdir { parent: ROOT_INO, name: "dir".into(), mode: 0o755 };
     let (sent, collided) = std::thread::scope(|scope| {
-        let sent = scope.spawn(|| older.commit_as(session, 3, mkdir, Fill::default()));
-        while !ready.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
+        let older = &older;
+        let sent = scope.spawn(move || {
+            let sent = older.commit_as(session, 3, mkdir, Fill::default());
+            let _ = ended.send(());
+            sent
+        });
+        // Once the third is done, or once its thread has ended without getting so far.
+        was_done.recv().unwrap();
         let collided = older.commit_as(session, 2, create("of the older"), Fill::default());
         (sent.join().unwrap(), collided)
     });
@@ -545,6 +560,142 @@ fn an_operation_already_sent_stays_in_its_session_when_the_daemon_takes_another(
     assert_eq!((sent.seq, sent.duplicate, collided.duplicate, older.collisions()), (3, true, false, 1));
     let history = host.history();
     assert_eq!((times(&history, session, 3), times(&history, own(&older), 2), history.len()), (1, 1, 4));
+}
+
+/// The machine is captured while an operation's answer is on its way, and the point is started as the same
+/// machine: a wake. The thread goes on in the woken memory and sends the operation again in the session it
+/// sent it in, though the woken memory owns no session yet. So the host knows it, and does it once.
+#[test]
+fn an_operation_whose_answer_was_on_its_way_at_a_wake_is_done_once() {
+    let host = Host::start("woken-in-flight");
+    let mark = Arc::new(AtomicU64::new(0));
+    let woken = Arc::clone(&mark);
+    let through = proxy::start_with(
+        host.at,
+        |_| Fate::Pass,
+        move |ask, _| {
+            if matches!(ask.body, Question::Commit { counter: 2, .. }) {
+                let _ = woken.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
+            }
+        },
+    );
+    let daemon = client(through.at, 2, LONG, mark);
+    daemon.commit(create("x")).unwrap();
+    let session = own(&daemon);
+    let done = daemon.commit(unlink("x")).unwrap();
+    assert_eq!((done.seq, done.duplicate), (2, true));
+    assert_eq!(times(&host.history(), session, 2), 1);
+    // What it begins from here on is in a session the woken memory was given.
+    daemon.commit(create("woken")).unwrap();
+    assert_ne!(own(&daemon), session);
+    assert_eq!((attached(&daemon).branch, host.branches().len(), host.history().len()), (MAIN, 1, 3));
+}
+
+/// Where a capture comes in a hello: while it waits for its answer, or once the answer was read and looked at
+/// and before what it says is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InHello {
+    Waiting,
+    Keeping,
+}
+
+/// What a daemon's status shows: what its hello was answered, and its session.
+type Shown = (Option<Result<Attached, Refusal>>, Option<u128>);
+
+/// The memory that goes on in this machine's daemon is from here on a copy: a fork, in what is now `mch_fork`'s address.
+fn carry_on(mark: &AtomicU64, machines: &Machines) {
+    machines.place(address(2), "mch_fork", Some("pnt_1"));
+    mark.store(1, Ordering::SeqCst);
+}
+
+/// Machine 2's daemon says hello in a hook: its first, or one after it has done something and another machine
+/// has done more. While that hello is under way the machine is captured, and its memory goes on in place as a
+/// fork. Gives the host, the copy, the session the hello was answered with, what the hook got in the copy, and
+/// what the copy showed while its own hello was under way.
+fn captured_in_a_hello(later: bool, when: InHello) -> (Host, Arc<Client>, u128, Attached, Option<Shown>) {
+    let host = Host::start("in-a-hello");
+    let (mark, armed, looks) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+    let sequence = {
+        let (mark, armed, looks, machines) = (Arc::clone(&mark), Arc::clone(&armed), Arc::clone(&looks), host.machines.clone());
+        move || {
+            let now = mark.load(Ordering::SeqCst);
+            // This look is the one that lets the answer be kept, and the capture comes right after it.
+            if armed.swap(false, Ordering::SeqCst) {
+                carry_on(&mark, &machines);
+            }
+            looks.fetch_add(1, Ordering::SeqCst);
+            now
+        }
+    };
+    let (aimed, given, shown) = (Arc::new(AtomicBool::new(!later)), Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
+    let daemon: Arc<OnceLock<Weak<Client>>> = Arc::default();
+    let answered = {
+        let (aimed, given, shown, daemon, machines) =
+            (Arc::clone(&aimed), Arc::clone(&given), Arc::clone(&shown), Arc::clone(&daemon), host.machines.clone());
+        move |ask: &fools_proto::wire::Ask, answer: &Answer| {
+            let (Question::Hello { .. }, Ok(Reply::Hello(attached))) = (&ask.body, &answer.body) else { return };
+            if aimed.swap(false, Ordering::SeqCst) {
+                *given.lock().unwrap() = Some(attached.session);
+                match when {
+                    InHello::Waiting => carry_on(&mark, &machines),
+                    InHello::Keeping => {
+                        // Right after a look while it waits: the next comes once the answer is there, or 20 ms from now.
+                        let (before, since) = (looks.load(Ordering::SeqCst), Instant::now());
+                        while looks.load(Ordering::SeqCst) == before && since.elapsed() < LONG {
+                            std::thread::sleep(Duration::from_micros(50));
+                        }
+                        armed.store(true, Ordering::SeqCst);
+                    }
+                }
+            } else if ask.mark == 1 {
+                // The copy's own hello, answered and not yet told.
+                let copy = daemon.get().and_then(Weak::upgrade).unwrap();
+                *shown.lock().unwrap() = Some((copy.greeted(), copy.session()));
+            }
+        }
+    };
+    let through = proxy::start_with(host.at, |_| Fate::Pass, answered);
+    let options = Options { host: through.at, local: Some(address(2)), patience: LONG };
+    let client = Arc::new(Client::new(options, sequence, Arc::new(Events::default())));
+    assert!(daemon.set(Arc::downgrade(&client)).is_ok());
+    if later {
+        client.commit(create("x")).unwrap();
+        host.client(3).commit(create("y")).unwrap();
+        aimed.store(true, Ordering::SeqCst);
+    }
+    let greeted = client.greet(LONG).0.unwrap();
+    std::mem::forget(through);
+    let (given, shown) = (given.lock().unwrap().expect("no hello was aimed at"), shown.lock().unwrap().take());
+    (host, client, given, greeted, shown)
+}
+
+/// A hello's answer is for the memory that said it. One that comes to a copy is not taken, and one taken just as
+/// the copy was made is not shown as the copy's own, nor is the session it names the copy's to begin anything in.
+#[test]
+fn a_copy_made_while_a_hello_is_under_way_takes_nothing_of_its_answer_for_its_own() {
+    for later in [false, true] {
+        // Taken: the memory had seen what the answer said and was told it is machine 2. Not taken: neither.
+        let (taken, not_taken) = if later { (at(MAIN, 2), at(MAIN, 1)) } else { (at(MAIN, 0), None) };
+        for when in [InHello::Waiting, InHello::Keeping, InHello::Keeping, InHello::Keeping] {
+            let case = format!("later: {later}, {when:?}");
+            let (host, copy, given, greeted, shown) = captured_in_a_hello(later, when);
+            assert_eq!(greeted.who.id, "mch_fork", "{case}");
+            assert_eq!(shown, Some((None, None)), "{case}: what the copy showed before its own hello was answered");
+            assert_eq!((copy.greeted(), copy.session()), (Some(Ok(greeted.clone())), Some(greeted.session)), "{case}");
+            assert_ne!(greeted.session, given, "{case}");
+            // A look at the page while the answer was still on its way would have made a `Keeping` a `Waiting`.
+            let place = (greeted.branch, greeted.origin);
+            let expected = |origin: Option<Version>| (origin.map_or(MAIN, |_| FIRST), origin);
+            match when {
+                InHello::Waiting => assert_eq!(place, expected(not_taken), "{case}"),
+                InHello::Keeping => assert!(place == expected(taken) || place == expected(not_taken), "{case}: {place:?}"),
+            }
+            // It goes on in a session of its own.
+            let done = copy.commit(create("of the copy")).unwrap();
+            let history = host.history_of(greeted.branch);
+            assert_eq!((history.len() as Seq, history.last().unwrap().id.session), (done.seq, greeted.session), "{case}");
+        }
+    }
 }
 
 /// What the host fills in differs from what was sent, and is no sign of another operation.
@@ -571,22 +722,41 @@ fn a_repetition_of_what_the_host_filled_in_is_one() {
 
 // ---- random runs ----
 
+/// What has reached a daemon from the host, as its proxy saw it: the branch the last hello that reached it was
+/// answered with, and the highest version any answer that reached it told. `None` while no hello's answer has.
+type Heard = Option<(BranchId, Seq)>;
+
+/// Notes an answer that reached a daemon.
+fn hear(heard: &mut Heard, answer: &Answer) {
+    let seq = heard.map_or(0, |(_, seq)| seq).max(answer.seq);
+    *heard = match &answer.body {
+        Ok(Reply::Hello(attached)) => Some((attached.branch, seq)),
+        _ => heard.map(|(branch, _)| (branch, seq)),
+    };
+}
+
 /// A daemon's memory at a moment, to start machines from.
 struct Point {
     /// The machine captured.
     n: u8,
     memory: Client,
     mark: u64,
+    /// What had reached the daemon by then. A fork of the point must be cut there; the memory is not asked.
+    heard: Heard,
     /// The operation its thread was waiting for, and the session it had sent it in.
     in_flight: Option<(u128, u64, Op)>,
 }
 
 /// One machine: its daemon, calling over a proxy that loses messages and at times takes a point
-/// while an operation is on its way there or its answer on its way back.
+/// while an operation is on its way there or its answer on its way back, or inside the first hello
+/// of a memory that was never told who it is.
 struct Machine {
     n: u8,
+    /// Each start of a daemon is a run of its own, a second start from one point too.
+    run: usize,
     client: Arc<Client>,
     mark: Arc<AtomicU64>,
+    heard: Arc<Mutex<Heard>>,
     caught: Arc<Mutex<Vec<Point>>>,
     _through: Door,
 }
@@ -594,7 +764,9 @@ struct Machine {
 impl Machine {
     /// Starts a daemon in machine `n`, with the memory of a point or with none.
     fn start(host: SocketAddr, n: u8, seed: u64, from: Option<&Point>) -> Self {
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
         let mark = Arc::new(AtomicU64::new(from.map_or(0, |point| point.mark + 1)));
+        let heard = Arc::new(Mutex::new(from.and_then(|point| point.heard)));
         let caught: Arc<Mutex<Vec<Point>>> = Arc::default();
         let daemon: Arc<OnceLock<Weak<Client>>> = Arc::default();
         let dice = Arc::new(Mutex::new(Dice(seed | 1)));
@@ -603,16 +775,29 @@ impl Machine {
         // that it was. A point from there is the rare one, so it is taken more often.
         let lost: Arc<Mutex<(Option<u64>, bool)>> = Arc::default();
         let catch = {
-            let (mark, caught, daemon, dice, lost) =
-                (Arc::clone(&mark), Arc::clone(&caught), Arc::clone(&daemon), Arc::clone(&dice), Arc::clone(&lost));
+            let (mark, heard, caught, daemon, dice, lost) =
+                (Arc::clone(&mark), Arc::clone(&heard), Arc::clone(&caught), Arc::clone(&daemon), Arc::clone(&dice), Arc::clone(&lost));
             move |question: &Question, session: Option<u128>| {
-                let Question::Commit { counter, op, .. } = question else { return };
-                let odds = if lost.lock().unwrap().1 { 2 } else { 16 };
-                if dice.lock().unwrap().roll(odds) == 0 {
-                    let Some(client) = daemon.get().and_then(Weak::upgrade) else { return };
-                    let session = session.expect("an operation on a connection without a hello");
-                    caught.lock().unwrap().push(point(n, &client, &mark, Some((session, *counter, op.clone()))));
-                }
+                let in_flight = match question {
+                    Question::Commit { counter, op, .. } => {
+                        let odds = if lost.lock().unwrap().1 { 2 } else { 16 };
+                        if dice.lock().unwrap().roll(odds) != 0 {
+                            return;
+                        }
+                        Some((session.expect("an operation on a connection without a hello"), *counter, op.clone()))
+                    }
+                    // A memory that was never told who it is: copies of it have no past.
+                    Question::Hello { .. } if heard.lock().unwrap().is_none() => {
+                        if dice.lock().unwrap().roll(3) != 0 {
+                            return;
+                        }
+                        None
+                    }
+                    _ => return,
+                };
+                let Some(client) = daemon.get().and_then(Weak::upgrade) else { return };
+                let heard = *heard.lock().unwrap();
+                caught.lock().unwrap().push(point(n, &client, &mark, heard, in_flight));
             }
         };
         let catch_after = catch.clone();
@@ -633,7 +818,17 @@ impl Machine {
             }
             fate
         };
-        let through = proxy::start_knowing(host, fate, move |ask, _, session| catch_after(&ask.body, session));
+        let answered = {
+            let heard = Arc::clone(&heard);
+            move |ask: &fools_proto::wire::Ask, answer: &Answer, session: Option<u128>, fate: Fate| {
+                // A point taken now has not had this answer.
+                catch_after(&ask.body, session);
+                if fate != Fate::LoseAnswer {
+                    hear(&mut heard.lock().unwrap(), answer);
+                }
+            }
+        };
+        let through = proxy::start_knowing(host, fate, answered);
         let client = Arc::new(match from {
             None => client(through.at, n, Duration::from_secs(20), Arc::clone(&mark)),
             Some(point) => {
@@ -643,18 +838,18 @@ impl Machine {
             }
         });
         assert!(daemon.set(Arc::downgrade(&client)).is_ok());
-        Self { n, client, mark, caught, _through: through }
+        Self { n, run: RUNS.fetch_add(1, Ordering::SeqCst), client, mark, heard, caught, _through: through }
     }
 
     fn point(&self) -> Point {
-        point(self.n, &self.client, &self.mark, None)
+        point(self.n, &self.client, &self.mark, *self.heard.lock().unwrap(), None)
     }
 }
 
-fn point(n: u8, client: &Client, mark: &AtomicU64, in_flight: Option<(u128, u64, Op)>) -> Point {
+fn point(n: u8, client: &Client, mark: &AtomicU64, heard: Heard, in_flight: Option<(u128, u64, Op)>) -> Point {
     let nowhere = Options { host: SocketAddr::from(([127, 0, 0, 1], 1)), local: None, patience: Duration::ZERO };
     let mark = mark.load(Ordering::SeqCst);
-    Point { n, memory: client.carried_on(nowhere, move || mark, Arc::new(Events::default())), mark, in_flight }
+    Point { n, memory: client.carried_on(nowhere, move || mark, Arc::new(Events::default())), mark, heard, in_flight }
 }
 
 /// What a client was told of an operation of its.
@@ -667,6 +862,8 @@ struct Book {
     told: HashMap<(BranchId, u128, u64), Said>,
     /// The branch of each machine, and where it must have been cut.
     places: HashMap<u8, (BranchId, Option<Version>)>,
+    /// The run that began operations in each session: one run, one memory, and none other.
+    owners: HashMap<u128, usize>,
     /// How many forks had an operation in flight, and how many of these had seen it unknowingly.
     in_flight: usize,
     inherited: usize,
@@ -692,23 +889,45 @@ impl Book {
         // What it began itself is in its own session, which it has by now: no machine here has more than one thread.
         let id = (place.0, in_flight.map_or_else(|| own(client), |(session, _)| session), client.counter());
         assert!(counter.is_none_or(|counter| counter == id.2));
-        let before = book.told.insert(id, (op, done.map(|done| (done.seq, done.result))));
-        assert!(before.is_none(), "{id:?} was used twice: {before:?}");
+        if in_flight.is_none() {
+            let owner = *book.owners.entry(id.1).or_insert(machine.run);
+            assert_eq!(owner, machine.run, "machine {}: session {:032x} is another run's as well", machine.n, id.1);
+        }
+        let said = (op, done.map(|done| (done.seq, done.result)));
+        match book.told.entry(id) {
+            Entry::Vacant(free) => {
+                free.insert(said);
+            }
+            // A machine started a second time from its point sends again what was under way there, under its number:
+            // the same operation, done once. Unless it was refused the first time, which leaves no trace.
+            Entry::Occupied(mut before) if in_flight.is_some() && before.get().0 == said.0 => {
+                if before.get().1.is_ok() {
+                    assert_eq!(before.get(), &said, "machine {}: {id:?} again", machine.n);
+                } else {
+                    *before.get_mut() = said;
+                }
+            }
+            Entry::Occupied(before) => panic!("{id:?} was used twice: {:?}, then {said:?}", before.get()),
+        }
     }
 
-    /// Starts machine `n` from a point, and lets its thread go on that was waiting for an answer.
+    /// Starts machine `n` from a point, and lets its thread go on that was waiting for an answer. If the
+    /// machine was started from that point before, its first run has been stopped.
     fn forks(book: &Mutex<Self>, host: SocketAddr, n: u8, seed: u64, from: &Point) -> Machine {
         let machine = Machine::start(host, n, seed, Some(from));
-        // What the memory was never told of it cannot say; then it is on the main branch.
-        let known = from.memory.was().is_some();
-        let cut = Version { branch: book.lock().unwrap().places[&from.n].0, seq: from.memory.seen() };
+        // Where its proxy says the memory was. What it was never told it cannot say, and then it has no past.
+        let cut = from.heard.map(|(branch, seq)| Version { branch, seq });
         // Tries that lose their answer must find the same branch.
         let greeted = machine.client.greet(Duration::from_secs(20)).0.unwrap();
         assert_eq!(greeted.who.id, format!("mch_{n}"));
-        assert_eq!(greeted.origin, known.then_some(cut), "machine {n} of {}", from.n);
+        assert_eq!(greeted.origin, cut, "machine {n} of {}", from.n);
+        assert!(cut.is_some() || greeted.branch == MAIN, "machine {n} of {}, which was never told who it is", from.n);
         {
             let mut book = book.lock().unwrap();
-            book.places.insert(n, (greeted.branch, greeted.origin));
+            // A second run goes on on the first one's branch.
+            let place = (greeted.branch, greeted.origin);
+            let before = book.places.insert(n, place);
+            assert!(before.is_none_or(|before| before == place), "machine {n} again: {before:?}, now {place:?}");
             book.in_flight += usize::from(from.in_flight.is_some());
         }
         if let Some((session, counter, op)) = &from.in_flight {
@@ -775,6 +994,10 @@ impl Book {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Tale {
     forks: usize,
+    /// Forks of a memory that was never told who it is.
+    untold: usize,
+    /// Machines started a second time from their point.
+    again: usize,
     depth: usize,
     in_flight: usize,
     inherited: usize,
@@ -792,27 +1015,43 @@ fn story(seed: u64, steps: usize) -> Tale {
     let mut host = Host::start("story");
     let book = Mutex::new(Book::default());
     let mut machines: Vec<Machine> = Vec::new();
+    // The point each machine was started from, if it was.
+    let mut origins: Vec<Option<Arc<Point>>> = Vec::new();
     for n in 2..5 {
         machines.push(Machine::start(host.at, n, dice.roll(u64::MAX), None));
+        origins.push(None);
         book.lock().unwrap().places.insert(n, (MAIN, None));
     }
-    let mut points: Vec<Point> = Vec::new();
+    let mut points: Vec<Arc<Point>> = Vec::new();
     let mut tale = Tale::default();
     for _ in 0..steps {
         let one = dice.roll(machines.len() as u64) as usize;
         let machine = &machines[one];
         match dice.roll(100) {
             0..=6 if !points.is_empty() && machines.len() < 40 => {
-                let from = &points[dice.roll(points.len() as u64) as usize];
+                let from = Arc::clone(&points[dice.roll(points.len() as u64) as usize]);
                 let n = machines.len() as u8 + 2;
-                machines.push(Book::forks(&book, host.at, n, dice.roll(u64::MAX), from));
+                machines.push(Book::forks(&book, host.at, n, dice.roll(u64::MAX), &from));
                 tale.forks += 1;
+                tale.untold += usize::from(from.heard.is_none());
+                origins.push(Some(from));
+            }
+            // virtax starts a machine from its point once more when the first start failed late. The first run is
+            // stopped by then, and the second has its memory, its machine id and its sequence.
+            25..=27 if origins[one].is_some() => {
+                let (from, n) = (origins[one].clone().unwrap(), machine.n);
+                let first = machines.remove(one);
+                let session = first.client.session();
+                drop(first);
+                machines.insert(one, Book::forks(&book, host.at, n, dice.roll(u64::MAX), &from));
+                assert_ne!(machines[one].client.session(), session, "machine {n} started again");
+                tale.again += 1;
             }
             7..=9 => {
                 machine.client.greet(Duration::from_secs(20)).0.unwrap();
-                points.push(machine.point());
+                points.push(Arc::new(machine.point()));
             }
-            10..=12 => points.push(machine.point()),
+            10..=12 => points.push(Arc::new(machine.point())),
             13..=15 => {
                 machine.mark.fetch_add(1, Ordering::SeqCst);
                 tale.wakes += 1;
@@ -838,7 +1077,7 @@ fn story(seed: u64, steps: usize) -> Tale {
             }
         }
         for machine in &machines {
-            points.append(&mut machine.caught.lock().unwrap());
+            points.extend(machine.caught.lock().unwrap().drain(..).map(Arc::new));
         }
         let old = points.len().saturating_sub(10);
         points.drain(..old);
@@ -863,12 +1102,17 @@ fn every_branch_tells_what_its_clients_were_told() {
         }
     }
     let sum = |of: fn(&Tale) -> usize| tales.iter().map(of).sum::<usize>();
-    let (forks, in_flight, inherited) = (sum(|tale| tale.forks), sum(|tale| tale.in_flight), sum(|tale| tale.inherited));
+    let (forks, untold, again) = (sum(|tale| tale.forks), sum(|tale| tale.untold), sum(|tale| tale.again));
+    let (in_flight, inherited) = (sum(|tale| tale.in_flight), sum(|tale| tale.inherited));
     let (restarts, wakes, crashes) = (sum(|tale| tale.restarts), sum(|tale| tale.wakes), sum(|tale| tale.crashes));
     let depth = tales.iter().map(|tale| tale.depth).max().unwrap();
-    let said = format!("{forks} forks, {in_flight} with an operation in flight, {inherited} of these seen unknowingly, up to {depth} in a row; {restarts} restarts, {wakes} wakes, {crashes} crashes");
+    let said = format!(
+        "{forks} forks, {untold} of a memory never told who it is, {again} started again from their point, {in_flight} with an operation \
+         in flight, {inherited} of these seen unknowingly, up to {depth} in a row; {restarts} restarts, {wakes} wakes, {crashes} crashes"
+    );
     eprintln!("{} runs: {said}", tales.len());
-    let tame = tales.len() >= 8 && (forks < 80 || in_flight < 30 || inherited < 3 || depth < 3 || restarts < 20 || wakes < 20 || crashes < 10);
+    let few = forks < 80 || untold < 10 || again < 20 || in_flight < 30 || inherited < 3 || depth < 3;
+    let tame = tales.len() >= 8 && (few || restarts < 20 || wakes < 20 || crashes < 10);
     assert!(!tame, "too tame: {said}");
 }
 

@@ -19,10 +19,11 @@ use fools_store::ROOT_INO;
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::net::UnixStream;
 use tokio::runtime::Runtime;
@@ -260,18 +261,27 @@ fn a_race_to_make_a_file_fails_for_neither_machine() {
     }
     let host = Host::start("race-host");
     let (a, b) = (Daemon::mounted("race-a", &host, 2), Daemon::mounted("race-b", &host, 3));
-    let start = std::sync::Barrier::new(2);
+    let (start, failed) = (std::sync::Barrier::new(2), AtomicBool::new(false));
     let makers = [&a, &b].map(|daemon| daemon.volume());
     // Failures are counted, not unwrapped: a thread that ended early would leave the other at the barrier.
+    // After one, the calls are left out: each could wait for as long as the daemon's patience.
     let done: Vec<(usize, usize)> = std::thread::scope(|scope| {
         let both = makers.each_ref().map(|volume| {
             scope.spawn(|| {
                 let (mut opened, mut first) = (0, 0);
                 for n in 0..300 {
                     start.wait();
-                    opened += usize::from(OpenOptions::new().append(true).create(true).open(volume.join(format!("shared-{n}"))).is_ok());
+                    if !failed.load(Ordering::SeqCst) {
+                        let made = OpenOptions::new().append(true).create(true).open(volume.join(format!("shared-{n}")));
+                        failed.fetch_or(made.is_err(), Ordering::SeqCst);
+                        opened += usize::from(made.is_ok());
+                    }
                     start.wait();
-                    first += usize::from(File::create_new(volume.join(format!("only-{n}"))).is_ok());
+                    if !failed.load(Ordering::SeqCst) {
+                        let made = File::create_new(volume.join(format!("only-{n}")));
+                        failed.fetch_or(made.as_ref().is_err_and(|error| error.kind() != ErrorKind::AlreadyExists), Ordering::SeqCst);
+                        first += usize::from(made.is_ok());
+                    }
                 }
                 (opened, first)
             })

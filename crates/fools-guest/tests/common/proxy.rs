@@ -50,17 +50,19 @@ pub fn start_with(
     fate: impl Fn(&Ask) -> Fate + Send + Sync + 'static,
     answered: impl Fn(&Ask, &Answer) + Send + Sync + 'static,
 ) -> Door {
-    start_knowing(host, move |ask, _| fate(ask), move |ask, answer, _| answered(ask, answer))
+    start_knowing(host, move |ask, _| fate(ask), move |ask, answer, _, _| answered(ask, answer))
 }
 
 /// The same, and both are told the session of the question's connection: the one its hello
-/// was answered with, which a question itself does not name.
+/// was answered with, which a question itself does not name. `answered` is told the question's
+/// fate as well: whether the daemon will get the answer.
 pub fn start_knowing(
     host: SocketAddr,
     fate: impl Fn(&Ask, Option<u128>) -> Fate + Send + Sync + 'static,
-    answered: impl Fn(&Ask, &Answer, Option<u128>) + Send + Sync + 'static,
+    answered: impl Fn(&Ask, &Answer, Option<u128>, Fate) + Send + Sync + 'static,
 ) -> Door {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // Not where the hosts are: a host that was stopped takes its port again, and no proxy may have it by then.
+    let listener = TcpListener::bind("127.0.0.251:0").unwrap();
     let at = listener.local_addr().unwrap();
     let (fate, answered) = (Arc::new(fate), Arc::new(answered));
     let ended = Arc::new(AtomicBool::new(false));
@@ -79,7 +81,7 @@ pub fn start_knowing(
 }
 
 type Fated = dyn Fn(&Ask, Option<u128>) -> Fate;
-type Answered = dyn Fn(&Ask, &Answer, Option<u128>);
+type Answered = dyn Fn(&Ask, &Answer, Option<u128>, Fate);
 
 fn pass(mut daemon: TcpStream, to: SocketAddr, fate: &Fated, answered: &Answered) -> io::Result<()> {
     let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
@@ -102,7 +104,7 @@ fn pass(mut daemon: TcpStream, to: SocketAddr, fate: &Fated, answered: &Answered
         if let Ok(Reply::Hello(attached)) = &said.body {
             session = Some(attached.session);
         }
-        answered(&ask, &said, session);
+        answered(&ask, &said, session, fate);
         if fate == Fate::LoseAnswer {
             return Ok(());
         }

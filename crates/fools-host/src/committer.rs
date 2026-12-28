@@ -600,6 +600,21 @@ mod tests {
         assert_eq!(attached(&volume, memory(3, "b", 5, None, 0, &parent, 4)).await.branch, BranchId(2));
     }
 
+    /// The key of the branch that holds the volume's name is no machine's id, and no machine's id may be such a key.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_machine_whose_id_would_be_a_volumes_name_is_not_placed() {
+        let dir = Scratch::new("named-machine");
+        let volume = open(&dir.0.join("log"));
+        let parent = attached(&volume, hello(1, "a", None)).await;
+        let id = format!("{NAMED}{:032x}", 7);
+        let refused = volume.hello(hello(2, &id, None)).await.1;
+        assert!(matches!(refused, Err(Refusal::Unplaced(_))), "{refused:?}");
+        // As a fork it would be given a branch whose key names a volume.
+        let refused = volume.hello(memory(3, &id, 1, None, 0, &parent, 0)).await.1;
+        assert!(matches!(refused, Err(Refusal::Unplaced(_))), "{refused:?}");
+        assert_eq!(volume.store().await.branches().len(), 2);
+    }
+
     /// virtax starts a machine from its point a second time, with the memory of the first.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_second_run_from_one_point_is_not_taken_for_the_first() {

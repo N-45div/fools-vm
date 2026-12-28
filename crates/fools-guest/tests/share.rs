@@ -10,7 +10,7 @@ mod proxy;
 
 use common::{client, Host};
 use fools_guest::client::{Changes, Client, Done, Fault, Time};
-use fools_proto::wire::{Question, Refusal};
+use fools_proto::wire::{Fill, Question, Refusal};
 use fools_store::{BranchId, MemStore, Op, OpId, OpResult, Request, Store, ROOT_INO};
 use play::{any_op, create, errno, names, unlink, Dice, Raw, LONG};
 use proxy::Fate;
@@ -172,15 +172,21 @@ fn a_daemon_that_came_back_says_hello_again() {
     daemon.create(ROOT_INO, b"x", 0o644).unwrap();
     daemon.lookup(ROOT_INO, b"x").unwrap();
     assert_eq!(questions.load(Ordering::SeqCst), 3, "a hello and two questions");
+    let session = daemon.session().unwrap();
 
-    // A wake: the same machine carries on, on a new connection. Nothing more is said on the old one.
+    // A wake: the same machine carries on, on a new connection. Nothing more is said on the old one, also not by
+    // a thread that sends again, in the session it has on its stack, what it sent there before.
     mark.store(1, Ordering::SeqCst);
+    daemon.commit_as(session, 2, create("y"), Fill::default()).unwrap();
+    assert_eq!(questions.load(Ordering::SeqCst), 5, "a hello and the operation");
+    // And what the woken memory begins itself, it begins in a session of its own.
     daemon.lookup(ROOT_INO, b"x").unwrap();
-    assert_eq!(questions.load(Ordering::SeqCst), 5, "a hello and a question");
+    assert_eq!(questions.load(Ordering::SeqCst), 7, "a hello and a question");
+    assert_ne!(daemon.session(), Some(session));
 }
 
 /// What the daemon asks in a hook must end in the hook's time, also when the host takes the
-/// connection and then says nothing: init waits five seconds for all of a hook.
+/// connection and then says nothing, or does not take it: init waits five seconds for all of a hook.
 #[test]
 fn a_hello_in_a_hook_does_not_wait_longer_than_it_was_given() {
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -190,6 +196,19 @@ fn a_hello_in_a_hook_does_not_wait_longer_than_it_was_given() {
     assert!(matches!(greeted, Err(Fault::GaveUp(_))), "{greeted:?}");
     let took = begun.elapsed();
     assert!((Duration::from_millis(300)..Duration::from_millis(900)).contains(&took), "{took:?} after {tries} tries");
+
+    // A host whose queue of connections is full: the kernel lets a new one wait, longer than a try may.
+    let full = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    full.bind(&std::net::SocketAddr::from(([127, 0, 0, 251], 0)).into()).unwrap();
+    full.listen(0).unwrap();
+    let at = full.local_addr().unwrap().as_socket().unwrap();
+    let _queued = std::net::TcpStream::connect(at).unwrap();
+    let daemon = client(at, 2, LONG, Arc::default());
+    let begun = Instant::now();
+    let (greeted, tries) = daemon.greet(Duration::from_millis(60));
+    let took = begun.elapsed();
+    assert!(matches!(greeted, Err(Fault::GaveUp(_))), "{greeted:?}");
+    assert!(took < Duration::from_millis(200), "{took:?} after {tries} tries");
 }
 
 #[test]
@@ -260,12 +279,19 @@ fn check_history(host: &Host, told: &HashMap<u128, Told>) {
     }
 }
 
+/// Stops at an operation the client gave up on or was refused: that fails the test, and each more would wait as long again.
 fn play(client: &Client, dice: &mut Dice, rounds: usize) -> Told {
-    let one = |_| {
+    let mut told = Told::new();
+    for _ in 0..rounds {
         let op = any_op(client, dice);
-        (op.clone(), client.commit(op).map(|done| (done.seq, done.result)))
-    };
-    (0..rounds).map(one).collect()
+        let said = client.commit(op.clone()).map(|done| (done.seq, done.result));
+        let failed = matches!(said, Err(Fault::GaveUp(_) | Fault::Refused(_)));
+        told.push((op, said));
+        if failed {
+            break;
+        }
+    }
+    told
 }
 
 #[test]
