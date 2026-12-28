@@ -337,7 +337,9 @@ fn the_log_tells_what_clients_were_told_also_over_bad_connections() {
     check_history(&host, &told);
     let refused = told.values().flatten().filter(|(_, said)| said.is_err()).count();
     let (done, lost) = (host.history().len(), lost.load(Ordering::SeqCst));
-    assert!(done > 200 && refused > 100 && lost > 100, "too tame a run: {done} done, {refused} refused, {lost} messages lost");
+    // How many are done turns on how the three clients fall in with each other: 209 to 285 in
+    // 28 runs on four processors, some of them busy, and once no more than 200.
+    assert!(done > 100 && refused > 100 && lost > 100, "too tame a run: {done} done, {refused} refused, {lost} messages lost");
 }
 
 #[test]
