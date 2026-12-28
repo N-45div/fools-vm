@@ -277,16 +277,61 @@ mutant recount-accepts-a-history-that-ends-early check.rs \
         if false {
             faults.add('
 
-# The one promise of the service the store cannot see: one id, one operation, on both
-# sides of a cut.
-mutant recount-does-not-compare-the-two-sides-of-a-cut check.rs \
-    'if !alike(&mine.op, &record.op) {' \
-    'if !alike(&mine.op, &record.op) && false {'
+# The one promise of the service the store cannot see: one id, one operation, in the
+# whole volume.
+mutant recount-does-not-compare-an-id-across-branches check.rs \
+    'if first.print != mine {' \
+    'if first.print != mine && false {'
+
+# Two forks of one point, or a grandchild and the main branch, under one id pass.
+mutant recount-compares-a-fork-with-its-parent-only check.rs \
+    'if first.print != mine {' \
+    'if first.print != mine && info.parent.is_some_and(|from| from.branch == first.branch) {'
+
+# An append sent again that lands elsewhere is taken for another operation.
+mutant recount-prints-what-the-host-fills-in check.rs \
+    'let op = plain(op);' \
+    'let op = op.clone();'
+
+# The fault tells the place where the id was first seen as where it is now, and the other way.
+mutant recount-tells-the-two-versions-swapped check.rs \
+    'record.seq, first.seq, first.branch.0' \
+    'first.seq, record.seq, first.branch.0'
+
+# What is on the branch of the volume's name is a fault already: no echo on a machine's branch.
+mutant recount-compares-the-branch-of-the-name check.rs \
+    'name.is_none().then_some(&mut ids)' \
+    'Some(&mut ids)'
+
+# What a fork does again of its parent's side beyond the first page is not counted as on both.
+mutant recount-reads-one-page-of-the-parents-side check.rs \
+    'after = last.seq.max(after + 1);' \
+    'after = last.seq.max(tip);'
+
+# A cut told more than a page above its parent's tip ends the recount in the store's error.
+mutant recount-asks-the-parent-above-its-tip check.rs \
+    'parent.filter(|&(_, tip)| after < cut.min(tip))' \
+    'parent.filter(|_| after < cut)'
 
 # The store would write its header into the file and call it an empty log.
 mutant recount-opens-a-file-shorter-than-a-header check.rs \
     'head.len() == HEADER,' \
     'true,'
+
+# `fools-host check` says the log is sound, whatever it found.
+mutant recount-says-sound-of-any-log check.rs \
+    'Ok(report.sound())' \
+    'Ok(true)'
+
+# NOT SOUND counts the faults told and leaves out those only counted.
+mutant recount-counts-only-the-told-faults check.rs \
+    'match report.found() {' \
+    'match report.faults.len() as u64 {'
+
+# The faults beyond those told are never mentioned.
+mutant recount-hides-the-faults-not-told check.rs \
+    'if report.untold > 0 {' \
+    'if false {'
 
 mutant recount-takes-old-sessions-from-the-whole-history check.rs \
     'if record.seq <= cut {
