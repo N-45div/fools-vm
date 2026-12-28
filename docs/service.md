@@ -5,29 +5,33 @@
 everything. This says how they speak and what a program in a machine can count on.
 What the store itself guarantees is in `crates/fools-store/DESIGN.md`.
 
-Every machine is on the main branch. A fork is recognised and refused; giving it a
-branch of its own is not built yet.
+Machines share the main branch. A machine forked from another gets a branch of its
+own, cut exactly at what its memory had seen: it has everything from before, and
+from then on neither sees what the other does.
 
 | File | What it does |
 |---|---|
 | `fools-proto/src/wire.rs`, `codec.rs` | The messages, and their bytes |
 | `fools-proto/src/errno.rs` | What each refusal of the store is to a program |
-| `fools-host/src/server.rs` | One connection: hello, then questions |
-| `fools-host/src/volume.rs` | The store behind a lock; answers reads |
-| `fools-host/src/committer.rs` | The one thread that writes, and the sessions |
+| `fools-host/src/server.rs` | One connection: a knock, a hello, then questions |
+| `fools-host/src/volume.rs` | The store behind a lock; the volume's name; answers reads |
+| `fools-host/src/committer.rs` | The one thread that writes: it gives the sessions, says which connection may speak, and which branch a machine is on |
+| `fools-host/src/check.rs` | `fools-host check LOG`: reads a copy of the log again |
 | `fools-guest/src/link.rs` | One connection, from the daemon's side |
-| `fools-guest/src/client.rs` | The volume over such connections: retries, `seen` |
+| `fools-guest/src/client.rs` | The volume over such connections: retries, `seen`, the session |
+| `fools-guest/src/comeback.rs` | The page in which virtax tells a memory that it was carried on |
 | `fools-guest/src/files.rs` | FUSE to `client.rs` |
 
 ## The protocol
 
-TCP, port 7070. A message is its length (`u32`) and a payload of at most 1 MiB of
-data and 4 KiB of the rest. The daemon asks, the host answers, one question at a
-time on a connection.
+TCP, port 7070, version 4. A message is its length (`u32`) and a payload of at most
+1 MiB of data and 4 KiB of the rest. The daemon asks, the host answers, one question
+at a time on a connection. The first question is a knock, the second a hello.
 
 | Question | Answer |
 |---|---|
-| `Hello`: session, `seen` | Who the machine is (id, name, `from`), its branch |
+| `Knock` | A word: 128 random bits made for this connection |
+| `Hello`: the word, a session or none, `seen`, `was` | Who the machine is (id, name, `from`), the volume's name, the session, the machine's branch, where that was cut |
 | `Lookup`, `Getattr` | Attributes |
 | `Readdir`: directory, where to go on | A page of entries, all pages of one version |
 | `Read`: file, offset, size | Bytes |
@@ -35,30 +39,242 @@ time on a connection.
 
 - Every question carries the **mark** of the memory it was asked in: the comeback
   page's `sequence`, which rises when a machine is forked or woken.
+- **`was`** is what the last answered hello told this memory: the volume, the
+  machine, the branch, and the mark that hello was said under. Absent before the
+  first. The host's own words come back, never what init says: that is the parent's
+  id for some 74 to 157 ms after a fork.
 - Every answer carries a **version**: the one it was read from, the one a commit
   made, or the newest one a refusal was decided on.
 - A refusal by the volume ("no such file") is an answer. Any other refusal ends the
-  connection: `Fenced`, `MarkChanged`, `OtherMachine`, `Unplaced` (the worker does
-  not know the caller), `Protocol`.
-- A message that cannot be read is refused and the connection closed.
+  connection: `Fenced`, `MarkChanged`, `Unplaced` (the worker does not know the
+  caller), `Stranded` (the volume cannot place this memory), `Collision` (the
+  operation's number was used for another one), `Protocol`.
+- A message that cannot be read is refused and the connection closed. So is a
+  knock of another version of the protocol. Such a refusal names no question, and
+  the daemon takes it for the answer: its programs get `EIO` at once, not after 30 s.
+
+## Who calls
+
+The host knows a caller by its address: it asks the worker which machine has it,
+and never answers that from memory. An address alone is not enough. A question can
+wait in a queue while its machine is removed and its address is given to another,
+and the worker, asked then, names the other. A fork's first hello that met this
+made a branch for a machine that was only booted there, which then saw old files
+and wrote where nobody read. A review found it, with a test that showed it.
+
+So a connection begins with a knock. The host asks the worker, and only then
+answers with a word it made for this connection. A hello counts only if it gives
+that word back, on the same connection and under the same mark. The word goes to
+that address after the worker has answered, and an address is not given out again
+while its machine is there. So only the memory of the machine the worker named
+hears the word. What a machine that is gone left behind gets no further than its
+knock: nobody hears the word.
+
+A memory can be copied after it heard the word and before its hello is out, and no
+check in the daemon closes that gap: whatever it does after its last look at the
+comeback page, the copy does too. So the claim is not that the named machine says
+the hello. It is that the hello is the named machine's, whoever says it. The daemon
+words its hello from what it had at the knock, without another look at the page,
+so the copy says the same hello to the last byte, with its parent's session, `seen`
+and `was`. The host places it as the machine the worker named, which is right: those
+are that machine's words. And a daemon looks at the page before it takes any answer,
+so the copy keeps nothing of what its parent was told, and knocks again as itself.
+A test makes exactly this happen. An attack on the first wording of this section
+found it: that wording said the word shows who is speaking, and it does not.
+
+This rests on two things we do not control: that the worker's answer is true when
+it gives it, and that the network brings what is sent to an address only to the
+machine that has it. And on two things in the daemon, which its tests hold: that a
+hello is worded without a look at the page, and that no answer is taken without one.
+
+## The volume's name
+
+A volume has a name: 128 random bits, drawn when the service first opens a log. It
+is kept in the log itself, as the key of an empty branch cut from the main branch at
+its beginning. So a name cannot be parted from its history, as a file beside the log
+could be. On a new log that is branch 1, and the first fork gets branch 2.
+
+Every hello is answered with the name, and every later hello says which volume its
+memory has seen. A memory that has seen something of another volume is `Stranded`:
+its versions count another history. The log was lost or replaced, or a point was
+started on a worker with another volume. A memory that has seen nothing has nothing
+that could be wrong here, and is placed like a new daemon.
+
+A copy of a log has the same name. An older copy is known only while a memory has
+`seen` more than it holds. Once it has grown past that, a memory of what the copy
+lost is placed on a history it never saw. Whoever puts an older copy in a log's
+place must end every machine that saw the volume first.
 
 ## Sessions
 
-A daemon picks a random 128-bit **session** when it is configured and keeps it in
-memory. So it survives a hibernation, is copied by a fork, and is new after a crash
-of the daemon.
+An operation is known by a **session** and a number. The host gives the sessions. A
+hello without one asks for one, and the answer's is this memory's from then on. The
+host counts them up from 128 random bits it draws at each start, so one run never
+gives a session twice, and two runs do not meet.
 
-At each hello the host asks the worker which machine has the caller's address, and
-never answers that from memory.
+The daemon does not draw its own, and this is why. A machine is copied with all its
+memory and with its random numbers, and a point can be started many times. virtax
+can even start one point twice as the same machine: by its source (0.1.24) a start
+that failed is tried again, up to five times, and both tries find the same `sequence`
+in the page. Whatever a memory made for itself, each copy would make too.
+What the host gives after the copy, only one of them has.
 
-| The session is | Then |
+So a daemon owns its session only under the comeback `sequence` it was given in. A
+memory that finds itself carried on, as a fork, after a wake or in a second start from
+a point, asks for another before it begins anything. An operation that was already
+sent keeps the session it was sent in: it may have been done, and only under that
+session and number does the host know the repetition.
+
+## Forks
+
+The volume records each branch under the id of the machine it was made for. A
+machine without one is on the main branch. At a hello the host compares the machine
+the worker names with what the memory says it `was`:
+
+| `was` | Then |
 |---|---|
-| unknown | it is bound to this machine, on the main branch |
-| bound to this machine | the new connection replaces the old one |
-| bound to this machine, by a newer connection | refused, `Fenced`: this hello was held up |
-| bound to another machine | refused, `OtherMachine`: this is a fork |
+| absent: a new daemon, or one started again after a crash | the machine's branch by the record |
+| this machine: a new connection, a wake, a new host | the same |
+| another machine, told under this very mark | refused, `Unplaced`, and asked again: the worker has named this memory two machines |
+| another machine, and this one has no branch: a fork | a branch is made from (`was`'s branch, `seen`) |
+| another machine, and this one's branch was made from just that | that branch: the answer to the first hello was lost, or the machine was started from its point a second time |
 
-The host keeps the bindings in memory only.
+Before that, `was` must fit the record: it is of this volume, the branch exists, it
+is the one of the machine named, and it is at least as long as `seen`. If not, or if
+the machine's branch was cut elsewhere, the hello is refused for good, `Stranded`,
+and programs get `EIO`. The host never guesses. This also holds for a machine that
+is no fork: if the log was lost or replaced, `seen` would come to name something it
+never saw.
+
+**Why the same mark is no fork.** A memory that is in another machine than the one
+it was told has been carried on from a point since, and then its mark is another. If
+the mark is still the one it was told under, the memory is where it was, and yet the
+worker names another machine: one of its two answers was wrong. Nothing is made on
+a contradiction, and the daemon asks again.
+
+**Why the cut is exact.** `seen` is raised before any answer is given on, so nothing
+that the fork's memory ever returned is newer. And `seen` was told by the host, so
+the parent's branch has it. The fork's branch shares the parent's history up to
+`seen` and has nothing after.
+
+This assumes that the page's `sequence` has changed before the fork's first instruction
+runs, as virtax's source says and all our runs showed. If it changed later, the fork
+could for that long ask and answer as its parent.
+
+**An operation in flight.** The daemon asks one question at a time. An operation
+without an answer is therefore in one of two places:
+
+- Above `seen` on the parent's branch, or not there at all. It is not in the fork's
+  history. The fork sends it again, in the session it was sent in and under its
+  number, and it is done on the fork's branch; the parent gets its own answer.
+- At or below `seen`. That takes a lost answer: the parent said hello again, was told
+  the newest version, its own operation's or a later one, and was captured before it
+  had an answer to the repetition. The fork's branch then has the operation, and the
+  fork is told what it returned.
+
+So it is done once on each branch either way. What the fork begins after that is in
+a session of its own.
+
+**A second start from one point**, under the same machine id, finds the branch the
+first start made, cut at the same version, and goes on there. It has a session of
+its own. So an operation of the second run is never answered with what the first
+run's operation of the same number returned: it is done, on a branch that already
+holds what the first run did.
+
+**A fork at its parent's address** can go on speaking on its parent's connection. Its
+mark differs from that of the connection's hello, so it is refused and opens its own.
+Only a question that was already on its way at the capture still has the old mark.
+It is the parent's, and is done on the parent's branch if at all; the fork does not
+use the answer and asks for itself.
+
+**A restart of the host** changes nothing here: the record is in the log, and the
+rest comes with the hello. A fork that says hello before its parent does gets its own
+branch.
+
+**Before a capture** the daemon says hello in the hook, for at most 2 s, so that
+`seen` is the volume's newest version. Forks of an idle machine would otherwise be
+cut at the last thing it happened to ask.
+
+**A copy of a memory that was never told anything**, because no hello was answered
+before the capture, has no `was`. It is on the main branch, like a new machine, and
+like any memory it is given a session of its own.
+
+**Without the comeback page** nothing tells a daemon that its memory was carried on.
+A fork would go on as its parent, on its parent's branch and in its session. So the
+daemon does not mount where it cannot read the page, and says why. The tests give it
+a file of the page's layout in its place (`FOOLS_PAGE`).
+
+## Two operations under one number
+
+That an operation is done once rests on no two sharing a session, a number and a
+branch. The host checks it. Before it answers an operation as a repetition, it fills
+the question in as the first one was filled in, with the end of the file and the time
+as they were then, and compares it with the one in the log. If they differ, the new
+one was not done, and the answer is `Collision`. The daemon then asks the host for
+another session and sends the operation again in that; its number, `seen` and `was`
+stay. An operation of another thread that was sent before keeps the old session, for
+it may have been done there. `collisions` in the daemon's status counts this. It
+should be 0: with sessions given by the host we know of nothing on virtax that makes
+it happen, and the tests force it by copying a memory without telling it.
+
+## The recount
+
+`fools-host check LOG` reads a copy of a volume's log from its first byte, through
+the store alone: without the committer, the messages or the daemons that wrote it.
+It says each branch on a line, then each fault, then `sound` or `NOT SOUND`, and
+ends with 0 only if the log is sound.
+
+It counts again what the store promises. For every branch:
+
+- the store knows it and its parent, and reads them;
+- its tip is the same in the list of branches and when the store is asked for it;
+- its versions are 1, 2, 3, … up to its tip, with no gap and none beyond;
+- no operation id stands in its history twice;
+- up to its cut, its history is its parent's, record for record;
+- it was cut at a version its parent has, not above its own tip, and is the only
+  branch of its machine;
+- the branch that holds the volume's name is empty.
+
+A store that tells no branch at all is not sound: every volume has its main one.
+
+And one promise of the service, which the store cannot see, because it looks for
+an id in one branch's history only: in the whole volume, one operation id is one
+operation. An id that stands in the own part of more than one branch is an
+operation that was under way at a capture and was sent again by a copy: one
+question, asked more than once. The records need not be the same bytes, since the
+host fills two things into a question as it commits it: where an append lands, and
+a time that is "now". The recount takes the records under one id for one operation
+exactly if one question could have given them all: the same kind, file, bytes,
+names and mode; the writes all at one offset, or each at the end of its file as it
+was just before; each time absent in all, or the same in all, or in each its
+record's own. For two records that is the rule by which the host itself knows a
+repetition.
+
+Two by two is not enough. Of three forks of one point, the first may write at the
+offset the second names and at its file's end as the third does, and no one
+question gives the second and the third. So for each id the recount keeps what a
+question could still have named or left to the host, given every record it has
+taken. A record that leaves nothing is told as two memories that used one number,
+and is not taken. The recount first held each record to the first of its id only;
+an attack found the three forks, with an oracle that tries every question.
+
+For each fork it also counts the fork's own records in sessions from before its
+cut, and how many of those are on its parent's side too: the operations that were
+under way at its capture.
+
+It does not show:
+
+- that a write at an offset the machine named, which is its file's end, is not an
+  append, or that a time the machine named, which is its record's own, is not
+  "now". One question could have given both, so such a pair passes;
+- which of the records under one id is the wrong one. It tells the first that fits
+  none of those before it, in the order it reads the branches;
+- that two operations never share a print. For each id it keeps 128 bits of the
+  operation, not the operation, whose bytes may be many;
+- anything about a branch after its first gap, or after a record beyond its tip;
+- anything the store's own code reads wrongly: it reads through that code;
+- that everything a program was told is in the log. The tests that compare a log
+  with what the clients were told show that; the recount knows no client.
 
 ## Fencing
 
@@ -68,14 +284,21 @@ connection and is told that there is no x; its program is told so and somebody
 makes x; the first message arrives and removes it.
 
 Hellos and operations therefore go through one queue, which one thread takes in
-order. An operation is let in only if it came on the connection its session is
-bound to at that point of the queue. A hello is answered after everything let in
+order. A machine has one daemon, and the host lets one connection speak for a
+machine: the newest that said hello. An operation is let in only if it came on that
+connection at that point of the queue. A hello is answered after everything let in
 before it is done. So once a daemon has the answer to a hello, nothing it sent on
 an older connection can commit.
 
-A fork that is given its parent's address can go on speaking on its parent's
-connection. Its mark differs from that of the connection's hello, so it is
-refused and must open its own.
+A hello that comes when its machine has a newer connection already is `Fenced`. It
+was held up, or its daemon has crashed since. The daemon after it may have been
+given the main branch, and must not find its machine moved to a branch that the old
+hello would make.
+
+The host keeps this in memory only, and that is enough. A connection ends with the
+process that held it, so after a restart of the host nothing that was sent before
+can arrive, and every daemon says hello before it commits again. Which branch a
+machine is on is in the log.
 
 ## How the daemon asks
 
@@ -83,10 +306,19 @@ refused and must open its own.
   sent. The host does it once and answers a repetition with the first result.
 - When a try fails, by a lost connection, 5 s without an answer or a refusal that
   ends the connection, the daemon opens a new one, says hello and asks again, until
-  `wait_ms` (30 s) has passed. Then the program gets `EIO`. If the host refuses the
-  daemon as a fork, or for speaking another version, it gets `EIO` at once.
+  `wait_ms` (30 s) has passed. Then the program gets `EIO`. If the host
+  cannot place the daemon, or it speaks another version, it gets `EIO` at once.
+- A hello in a hook takes no longer than the hook has: 2 s, for the connection,
+  the knock and the hello together, also when the host takes the connection and
+  says nothing to either.
+  virtax waits 5 s for all of a hook and then goes on without it. Nothing here
+  depends on a hook: before a capture it only makes the cut fresh, after a start
+  from a point it only makes the fork introduce itself sooner.
+- What the daemon shows of itself (`Status`) is what the host told this memory. In a
+  fork that is nothing until its own hello is answered, not what its parent was told.
 - A connection is not used again once the page's `sequence` has changed. A wait for
-  an answer looks at it about every 20 ms.
+  an answer looks at it about every 20 ms, and once more when the answer is there: an
+  answer that lay in the socket at the capture was the parent's.
 - `seen` is the highest version any answer has told. It is raised before the answer
   is given on, under the lock that hellos are said under. So at a hello, nothing the
   mount ever returned is of a version above `seen`.
@@ -94,13 +326,15 @@ refused and must open its own.
 ## What a program can count on
 
 1. **One volume.** When a call that changes something has returned, every later call
-   on any machine sees the change. Nothing is cached in the daemon, and the kernel is
-   told to keep nothing.
-2. **One order.** All changes of all machines have versions 1, 2, 3, … without gaps.
+   on any machine of the same branch sees the change. Nothing is cached in the daemon,
+   and the kernel is told to keep nothing.
+2. **One order.** All changes on a branch have versions 1, 2, 3, … without gaps.
 3. **Durable when acknowledged.** A write is synced to the host's log before it
    returns. So `fsync` and `flush` have nothing to do.
 4. **Once.** A call that returned was done once, or, if it was refused, not at all.
-   This holds over lost connections and restarts of the host.
+   This holds over lost connections, restarts of the host, wakes and forks: a call
+   that was under way at the capture is done once for the parent and once for the
+   fork. It holds for two starts from one point as well.
 5. **One change, one version.** A create, a rename or a write of up to 1 MiB is
    there completely or not at all. The kernel cuts a larger write into several.
 6. **Appends do not collide.** A write of up to 1 MiB to a file opened with
@@ -109,6 +343,9 @@ refused and must open its own.
 7. **A stable listing.** An open directory lists what it held when it was read from
    its start.
 8. **Removed files stay readable** for whoever has them open, on any machine.
+9. **A fork has the past and is alone.** It has everything its memory had seen,
+   nothing done after that by its parent or anyone else, and nobody has what it does.
+   A daemon started again in it, or a new host, finds the same branch.
 
 ## Not guaranteed
 
@@ -120,10 +357,30 @@ refused and must open its own.
 - **Shared writable mappings.** Files are opened for direct I/O, so `mmap` with
   `MAP_SHARED` fails with `ENODEV`. `MAP_PRIVATE` works. Tried once by hand on Linux
   6.18; no test covers it.
-- **Recognising a fork after a restart of the host.** The bindings are gone then. A
-  fork that says hello before its parent does is taken for the owner of the session.
-  Its new operations can carry numbers its parent has used, and are then answered as
-  repetitions without being done.
+- **A branch for every fork.** A fork is on the main branch, and shares it, if its
+  daemon crashes before its first hello was answered, or if its parent's daemon had
+  never had an answer. In both cases nothing in it says what it is a fork of. If its
+  parent was itself on a fork's branch, the main branch is a history it never had.
+- **A second start from one point that is alone.** It goes on on the branch the first
+  start made and finds there what the first did after the cut, which its memory does
+  not know. Nothing is answered wrongly, see above. Tried in one process only: we
+  could not make virtax start a point twice.
+- **More than one daemon in a machine.** The host lets a machine's newest connection
+  speak. Two daemons in one machine would take the word from each other in turn.
+- **One volume for a cluster.** The volume is one worker's. A point started on a
+  worker with another volume is `Stranded` if its memory has seen anything.
+- **A cut at the capture itself.** The cut is what the memory had seen. After a hello
+  in the hook that is the newest version as of then; changes other machines make
+  between the hello and the capture are not in it. If the hello failed, the cut is
+  as old as the machine's last question.
+- **A quick restart with a long log.** The host reads its whole log before it serves
+  again, and nothing cuts a log short yet. On the cluster, from the moment the worker
+  started it to its first connection, that took 2.2 to 2.5 s with 205 thousand
+  commits (150 MB) and 3.7 to 10.6 s with 375 thousand (208 MB), the longer times
+  while machines wrote without rest. A daemon waits 30 s for the host; past that its
+  programs get `EIO`.
+- **Joining branches.** A fork's changes stay on its branch. Nothing brings them back
+  to its parent, and no branch is ever removed.
 - **Speed over many files at once in one machine.** A daemon has one connection and
   one question on it at a time.
 - **Reads during a sync.** The store is locked while a batch is synced; reads wait.
@@ -134,6 +391,11 @@ refused and must open its own.
   `EPERM`, `EPERM`, `EOPNOTSUPP`, `EPERM`, `EINVAL`.
 - **Protection from a hostile machine.** Whoever the worker calls a machine may read
   and write everything.
+- **Anything, if the worker names the wrong machine.** Which machine a caller is, is
+  the worker's word. A worker that named a fork as its parent would put it on its
+  parent's branch.
+- **An older copy of the log put back under running machines.** See "The volume's
+  name".
 
 ## Decisions
 
@@ -163,16 +425,72 @@ refused and must open its own.
   refused; an answer lost after its commit, and an operation in flight when the host
   ends, done once; random operations over a proxy that drops one message in four,
   and over restarts, leaving a log that is exactly what the clients were told; 16
-  writers sharing syncs. *Does not show:* anything about real networks or virtax.
+  writers sharing syncs; a host of another version, which a daemon gives up on at
+  once and says why; a daemon of protocol 3 told so; a worker slower than the host
+  waits for it, refused in time and let in at the next knock; a word whose every
+  bit is drawn; a hello that cannot be read, and something else than a hello after
+  a knock. *Does not show:* anything about real networks or virtax.
+- **Forks in one process** (`fools-guest/tests/fork.rs`). A fork is a second client
+  with a copy of the first one's memory, at another machine's address and with another
+  `sequence`. *Shows:* the cut; an operation caught before and after the host did it,
+  done once on each branch, in the session it was sent in, and the fork's next one in
+  a session of its own; forks of forks; first hellos lost, and said to a new host
+  before the parent's; daemons started anew; a wake; the parent's address and its late
+  answer; each refusal, a memory of another volume among them; a knock and a hello
+  that a machine sent in one go before it was gone, at an address that a booted
+  machine, a fork or a woken machine has when the worker is asked, making nothing; a
+  hello with no word, a changed one, one that differs in any single bit or another
+  connection's, refused; a hello whose
+  machine is gone after it heard the word, counted for that machine and not for the
+  next at its address; a copy made while its knock waits, which does not wait for
+  its parent's word; a copy made between the word and the hello, which says its
+  parent's hello, is placed as its parent, keeps nothing of the answer and knocks
+  again as itself; a second start from one point, whose operations are not
+  answered with the first's; two memories forced onto one session. In random runs of up to 40
+  machines, repeatable from a seed, with lost messages, captures in the middle of
+  operations, wakes, crashes of daemons and restarts of the host, every branch's log
+  is exactly what its clients were told and shares its parent's exactly up to the cut,
+  and the recount below finds it sound. *Does not show:* a real capture: the copy is
+  made of the fields that matter, not of a machine's memory.
 - **Two real mounts** (`fools-guest/tests/guest_process.rs`). Two `fools-guest`
   processes and shell commands. *Shows:* what a shell does in one mount, the other
   has; two logs kept open for appending lose no line; a lost race to create a file
-  fails for nobody. *Does not show:* mounts as root in a machine.
+  fails for nobody; the hook before a capture brings `seen` up to date, and the same
+  daemon in another machine moves to a branch and shows nothing of its parent's as
+  its own until then; without a comeback page it does not mount. *Does not show:*
+  mounts as root in a machine, or the real page: a file stands in for it.
 - **The host killed** (`fools-host/tests/host_process.rs`), a simulated crash.
   *Shows:* what was acknowledged is there after a new start. *Does not show:*
   anything about syncing: the kernel lives on and has the data.
 - **The bytes** (`fools-proto/tests/codec.rs`). Every message comes back as it was;
-  cut, changed and random bytes give an error or a message, never a panic.
+  cut, changed and random bytes give an error or a message, never a panic; a knock
+  of an older version says which.
+- **The recount** (the tests in `fools-host/src/check.rs`; `recount_oracle.rs` and
+  `recount_batches.rs` beside `host_process.rs`, which runs the program;
+  `fools-guest/tests/recount_in_flight.rs`). A store that tells its records or its
+  branches other than they are, over a real one. An oracle that knows nothing of
+  the recount's code and tries every question the host could have filled in, on
+  20 thousand small random volumes whose branches share numbers (400 thousand once,
+  on 2026-12-28). And the real host. *Shows:* each thing the recount checks, found
+  when it is not so, and a sound log not faulted: an append that landed elsewhere
+  on two branches, a time that was "now" on both. The recount tells a fault for
+  exactly the records the oracle finds no question for, and says sound exactly
+  where one question gives all the records of each id. Appends and times left to
+  the host that are under way at a capture and sent again by two forks, a fork of a
+  fork, a second start and a wake recount sound; so do some four hundred batches on
+  three branches at once. A store that will not read a branch, tells a tip of the
+  largest number, gives the same page again or never ends, ends nothing and is read
+  to an end. *Does not show:* that it finds what nobody thought of; the oracle
+  shares the rule's words with the recount, though not its code.
+- **Planted bugs** (`scripts/mutants service`). 123 known mistakes put into a copy of
+  the host, the recount, the daemon or the messages, one at a time: 34, 51, 26 and
+  12. 27 of them came out of the attacks on the handshake and the recount: bugs
+  that passed every test there was, and the faults the fixes were for. *Shows:* the
+  tests above notice each: 123 of 123 on 2026-12-28. One run of 88 minutes caught
+  122. The last made a test read a store without end, which the script counts as no
+  verdict; that test has a time limit now, and catches it. *Does not show:* anything
+  about mistakes that are not on the list. One of the service's is left off it
+  because no test could tell it from the original; the script says which, and why.
 - **On a cluster** (`scripts/experiments/7-share.sh`, `8-restart.sh`; virtax 0.1.22,
   one worker, run once each on 2026-12-27). *Shows:* two machines share files both
   ways through a shell: create, append, rename, truncate, remove, a 20 MB file from
@@ -181,12 +499,38 @@ refused and must open its own.
   handle. With `fools-host` killed under a machine that writes about 300 times a
   second, the worker started it again, the log was opened with exactly as many
   commits as the writer had `seen`, and the writer went on after 2.2 s with no
-  error. *Does not show:* a fork (refused for now), more than two machines, a
+  error. *Does not show:* a fork, more than two machines, a
   worker that loses its disk or its kernel. Both were run once more on virtax
   0.1.23 the same day and every check passed again. After the upgrade and two
   changes of the service's image the log opened with 8273 commits and no torn end;
   its count before the upgrade was not written down, so that it lost none is not
-  shown.
+  shown. Both passed again on 2026-12-28 with the service as it is now.
+- **A fork on a cluster** (`scripts/experiments/9-fork.sh`; virtax 0.1.23, one
+  worker, 2026-12-28). A machine appends numbered lines to a file through one open
+  handle and is captured and forked in the middle of that, while a third machine
+  writes before and after. Then `fools-host` is killed, an idle machine is forked,
+  the fork's daemon is crashed, and a copy of the log is read by the recount. 47
+  checks. Run ten times. The first time the script misread the daemon's status and
+  11 checks could not be made; the nine runs after that passed all 47. *Shows:* the
+  fork is told its own id and is on a branch of its own, cut at the version its
+  memory had seen. Its file has every number once and in order: its parent's lines
+  up to the cut, then its own, and no line of the parent's after. Neither has what
+  the other or the third machine did after the capture. Both go on writing with no
+  failed write, each in a session the host gave it, all told the same volume name,
+  and no daemon counted a collision. After the kill the worker started the service
+  again, the volume had its name, the fork its branch and its cut, and both wrote on
+  with no error, the parent after 1.3 to 3.7 s without the host. The idle machine's
+  fork was cut at what the hello in the hook before its capture had told, and its
+  copy of the growing file stood still; its own first hello, in the hook after its
+  start, was answered at the first try in 12 to 21 ms. The fork's new daemon, with no
+  memory, was on the fork's branch. **A write under way at the capture** was met in five of the nine
+  runs: in one of five with a writer that rests 2 ms after each line, and in all four
+  with one that does not rest. Each time the fork sent it again in its parent's
+  session and the recount found it once on each side, as one operation. The log all
+  runs wrote to, the one from day 3, held 200,765 commits and 21 branches at the end,
+  and the recount found it sound each time. *Does not show:* two forks of one point,
+  a fork of a fork, a second start from one point, a hibernated fork, more than one
+  worker; the first three are tried in one process only.
 
 A machine's command can start before the mount is there. What it writes to the
 mount's path then goes to the machine's own disk; wait for the mount first (see
