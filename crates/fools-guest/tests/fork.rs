@@ -463,6 +463,95 @@ fn what_a_machine_that_is_gone_left_behind_makes_nothing() {
     host.recount();
 }
 
+/// As `left_by_a_machine_that_is_gone`, but does not wait for the host to end the connection:
+/// gives what the host answered within 2 s, and the connection. So a test that the left hello
+/// made nothing gets to its own assertions also where the host took it and waits for more.
+fn left_behind_and_answered(host: &Host, n: u8, now: &str, was: Was) -> (std::net::TcpStream, Vec<Answer>) {
+    host.machines.slow_once(Duration::from_millis(300));
+    let knock = Ask { n: 1, mark: 1, body: Question::Knock };
+    let hello = Ask { n: 2, mark: 1, body: Question::Hello { word: 0, session: None, seen: 1, was: Some(was) } };
+    let mut left = left_behind(host, n, &[knock, hello]);
+    std::thread::sleep(Duration::from_millis(100));
+    host.machines.place(address(n), now, None);
+    left.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut answers = Vec::new();
+    while answers.len() < 2 {
+        let mut prefix = [0; fools_proto::codec::PREFIX];
+        if left.read_exact(&mut prefix).is_err() {
+            break;
+        }
+        let mut payload = vec![0; fools_proto::codec::length(prefix).unwrap()];
+        left.read_exact(&mut payload).unwrap();
+        answers.push(Answer::decode(payload.into()).unwrap());
+    }
+    (left, answers)
+}
+
+/// What a machine left behind was refused at its hello, and the host ended the connection.
+fn refused_and_ended((mut left, answers): (std::net::TcpStream, Vec<Answer>)) {
+    let bodies: Vec<_> = answers.into_iter().map(|answer| answer.body).collect();
+    assert!(matches!(&bodies[..], [Ok(Reply::Word(_)), Err(Refusal::Protocol(_))]), "{bodies:?}");
+    left.set_read_timeout(Some(LONG)).unwrap();
+    left.read_to_end(&mut Vec::new()).expect("the host did not end the connection");
+}
+
+fn was_of(host: &Host, machine: &str) -> Was {
+    Was { volume: host.volume().id(), machine: machine.into(), branch: MAIN, mark: 0 }
+}
+
+/// The first case of `what_a_machine_that_is_gone_left_behind_makes_nothing` on its own, with its
+/// own assertions first. Would catch: the hello a fork left behind as it was removed made a
+/// branch for the machine booted at its address, which then sees old files and writes where
+/// nobody reads.
+#[test]
+fn what_a_fork_that_is_gone_left_behind_does_not_move_the_machine_booted_at_its_address() {
+    let host = Host::start("left-behind-booted");
+    let parent = host.client(2);
+    parent.commit(create("x")).unwrap();
+    host.client(3).commit(create("y")).unwrap();
+    let left = left_behind_and_answered(&host, 4, "mch_new", was_of(&host, "mch_2"));
+    parent.commit(create("z")).unwrap();
+    let booted = host.client(4);
+    booted.commit(create("booted")).unwrap();
+    let told = attached(&booted);
+    assert_eq!((told.who.id.as_str(), told.branch, told.origin), ("mch_new", MAIN, None));
+    assert_eq!(names(&booted, ROOT_INO), ["booted", "x", "y", "z"]);
+    refused_and_ended(left);
+}
+
+/// The second case on its own. Would catch: the hello a fork left behind made a branch for the
+/// next fork at its address, cut where the first had seen, so that the next one is refused for good.
+#[test]
+fn what_a_fork_that_is_gone_left_behind_does_not_strand_the_fork_given_its_address() {
+    let host = Host::start("left-behind-fork");
+    host.client(2).commit(create("x")).unwrap();
+    let other = host.client(3);
+    other.commit(create("y")).unwrap();
+    let left = left_behind_and_answered(&host, 5, "mch_fork", was_of(&host, "mch_2"));
+    let forked = fork(&other, host.at, 5, 1);
+    let done = forked.commit(create("fork's"));
+    assert!(done.is_ok(), "{done:?}");
+    let told = attached(&forked);
+    assert_eq!((told.who.id.as_str(), told.branch, told.origin), ("mch_fork", FIRST, at(MAIN, other.seen())));
+    refused_and_ended(left);
+}
+
+/// The third case on its own. Would catch: the hello of a machine that woke, said so and was
+/// removed made a branch for whatever has its address next.
+#[test]
+fn what_a_woken_machine_that_is_gone_left_behind_makes_no_branch() {
+    let host = Host::start("left-behind-woken");
+    host.client(2).commit(create("x")).unwrap();
+    host.client(3).commit(create("y")).unwrap();
+    let left = left_behind_and_answered(&host, 6, "mch_woken", was_of(&host, "mch_6"));
+    let keys: Vec<_> = host.branches().into_iter().map(|branch| branch.key).collect();
+    assert_eq!(keys, [None]);
+    let booted = host.client(6);
+    booted.commit(create("woken's")).unwrap();
+    assert_eq!((attached(&booted).branch, names(&booted, ROOT_INO)), (MAIN, vec!["woken's".to_owned(), "x".into(), "y".into()]));
+    refused_and_ended(left);
+}
+
 /// Would catch: a hello taken with any word, or with the word of another connection.
 #[test]
 fn a_hello_counts_only_with_the_word_of_its_own_knock() {
@@ -495,6 +584,26 @@ fn a_hello_counts_only_with_the_word_of_its_own_knock() {
     let said = two.ask(1, hello(second)).unwrap().body;
     assert!(matches!(&said, Ok(Reply::Hello(told)) if told.who.id == "mch_4" && told.branch == FIRST), "{said:?}");
     refused(&mut two, hello(second));
+}
+
+/// Would catch: a word kept as good once a hello gave it back, so that a hello on another
+/// connection may give it back too. The test above gives another connection's word before that
+/// one said hello; this one after. A word is made for one connection.
+#[test]
+fn a_word_that_let_a_hello_in_lets_no_hello_of_another_connection_in() {
+    let host = Host::start("spent-word");
+    host.client(2).commit(create("x")).unwrap();
+    let was = Some(Was { volume: host.volume().id(), machine: "mch_2".into(), branch: MAIN, mark: 0 });
+    let mut first = Raw::open(&host, 4);
+    let word = first.knock(1).unwrap();
+    let said = first.ask(1, Question::Hello { word, session: None, seen: 1, was: was.clone() }).unwrap().body;
+    assert!(matches!(&said, Ok(Reply::Hello(told)) if told.branch == FIRST), "{said:?}");
+    // The same memory on a new connection, which it knocked on, gives the first one's word.
+    let mut second = Raw::open(&host, 4);
+    second.knock(1).unwrap();
+    let said = second.ask(1, Question::Hello { word, session: None, seen: 1, was }).unwrap().body;
+    assert!(matches!(&said, Err(Refusal::Protocol(_))), "{said:?}");
+    assert!(second.closed());
 }
 
 /// Would catch: the worker asked who calls when the hello is read, not before the caller is

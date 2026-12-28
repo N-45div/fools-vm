@@ -46,6 +46,8 @@ pub struct Machines {
     placed: Arc<Mutex<HashMap<String, Placed>>>,
     /// Taken by the next question only.
     slow: Arc<Mutex<Duration>>,
+    /// How often it was asked.
+    asked: Arc<AtomicU64>,
 }
 
 impl Machines {
@@ -57,6 +59,11 @@ impl Machines {
     pub fn slow_once(&self, by: Duration) {
         *self.slow.lock().unwrap() = by;
     }
+
+    /// How often the host has asked who has an address.
+    pub fn asked(&self) -> u64 {
+        self.asked.load(Ordering::SeqCst)
+    }
 }
 
 #[tonic::async_trait]
@@ -64,6 +71,7 @@ impl Hosted for Machines {
     type CallStream = tokio_stream::Empty<Result<HostedChunk, Status>>;
 
     async fn who_is(&self, request: Request<WhoIsRequest>) -> Result<Response<Placed>, Status> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         let slow = std::mem::take(&mut *self.slow.lock().unwrap());
         tokio::time::sleep(slow).await;
         let placed = self.placed.lock().unwrap().get(&request.into_inner().address).cloned();

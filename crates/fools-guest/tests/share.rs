@@ -499,6 +499,20 @@ fn every_bit_of_a_word_is_drawn() {
     assert_eq!((any, every), (u128::MAX, 0), "{any:032x} {every:032x}");
 }
 
+/// Would catch: a word of 64 random bits said twice, or another word of fewer random bits that one
+/// half tells from the other. Every bit of it changes, and the test above sees nothing.
+#[test]
+fn the_two_halves_of_a_word_are_drawn_apart() {
+    let host = Host::start("halves");
+    let (mut any, mut every) = (0u64, u64::MAX);
+    for _ in 0..64 {
+        let word = Raw::open(&host, 2).knock(0).unwrap();
+        let apart = (word >> 64) as u64 ^ word as u64;
+        (any, every) = (any | apart, every & apart);
+    }
+    assert_eq!((any, every), (u64::MAX, 0), "{any:016x} {every:016x}");
+}
+
 /// A hello that cannot be read is refused as a knock that cannot be read is: without a number, which
 /// the daemon takes for the answer, and the connection is closed.
 #[test]
@@ -530,4 +544,118 @@ fn a_question_after_a_knock_that_is_no_hello_is_refused_for_good() {
     assert!(matches!(&said, Err(Refusal::Protocol(_))), "{said:?}");
     assert!(connection.closed());
     assert_eq!(host.history().len(), 0);
+}
+
+/// Would catch: a second knock answered, with its word again or with another. The word is given
+/// once on a connection, and only a hello may come second.
+#[test]
+fn a_second_knock_on_one_connection_is_refused_for_good() {
+    let host = Host::start("knock-twice");
+    let mut connection = Raw::open(&host, 2);
+    connection.knock(0).unwrap();
+    let said = connection.ask(0, Question::Knock).unwrap().body;
+    assert!(matches!(&said, Err(Refusal::Protocol(_))), "{said:?}");
+    assert!(connection.closed());
+}
+
+/// Would catch: the worker asked again at the hello or at a later question, and that answer
+/// taken, which may name whoever has the address by then; or not asked at the knock. Only what
+/// it said before the word was given names the one who heard it, and that holds for the
+/// connection.
+#[test]
+fn the_worker_is_asked_once_for_a_connection_and_at_its_knock() {
+    let host = Host::start("asked-once");
+    let daemon = host.client(2);
+    daemon.create(ROOT_INO, b"x", 0o644).unwrap();
+    daemon.lookup(ROOT_INO, b"x").unwrap();
+    daemon.getattr(ROOT_INO).unwrap();
+    assert_eq!(host.machines.asked(), 1, "one connection: a knock, a hello and three questions");
+    // A knock with no hello after it is asked about, before it is answered.
+    Raw::open(&host, 3).knock(0).unwrap();
+    assert_eq!(host.machines.asked(), 2);
+    // Something else than a knock first is not.
+    assert!(Raw::open(&host, 3).ask(0, Question::Getattr { ino: ROOT_INO }).unwrap().body.is_err());
+    assert_eq!(host.machines.asked(), 2);
+}
+
+/// Would catch: a connection that never knocks, or knocks and never says hello, kept as long as
+/// one that said hello may be silent, an hour. A machine that is removed leaves such connections
+/// behind, and only the host ends them.
+#[test]
+fn a_connection_without_a_knock_or_without_a_hello_is_ended_in_time() {
+    let host = Host::start("silent");
+    let begun = Instant::now();
+    let mute = play::left_behind(&host, 2, &[]);
+    let knocked = play::left_behind(&host, 3, &[fools_proto::wire::Ask { n: 1, mark: 0, body: Question::Knock }]);
+    // Meanwhile the host serves.
+    host.client(4).create(ROOT_INO, b"x", 0o644).unwrap();
+    for (what, mut stream) in [("no knock", mute), ("no hello", knocked)] {
+        stream.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        let mut said = Vec::new();
+        stream.read_to_end(&mut said).unwrap_or_else(|error| panic!("{what}: not ended after {:?}: {error}", begun.elapsed()));
+    }
+    let took = begun.elapsed();
+    assert!((Duration::from_secs(9)..Duration::from_secs(13)).contains(&took), "{took:?}");
+}
+
+/// Would catch: a wait for an answer that looks at the page seldom. A copy leaves its parent's
+/// connection only at a look, and a hello in a hook ends only at one: they are some 20 ms apart.
+#[test]
+fn a_wait_for_an_answer_looks_at_the_page_about_every_twenty_milliseconds() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let looks = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&looks);
+    let options = fools_guest::client::Options { host: silent.local_addr().unwrap(), local: None, patience: LONG };
+    let sequence = move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        0
+    };
+    let daemon = Client::new(options, sequence, Arc::new(fools_guest::events::Events::default()));
+    let begun = Instant::now();
+    let (greeted, _) = daemon.greet(Duration::from_secs(1));
+    assert!(matches!(greeted, Err(Fault::GaveUp(_))), "{greeted:?}");
+    // Some fifty. One that is held up now and then still makes more than twenty.
+    let (looks, took) = (looks.load(Ordering::SeqCst), begun.elapsed());
+    assert!(looks > 20, "{looks} looks in {took:?}");
+}
+
+/// Would catch: a knock answered with something else than a word taken as the host's last word,
+/// so that programs get `EIO` at once. It is a try that failed, as a hello answered with
+/// something else is, and the daemon asks again.
+#[test]
+fn a_knock_answered_with_something_else_than_a_word_is_asked_again() {
+    let host = Host::start("no-word");
+    let between = std::net::TcpListener::bind("127.0.0.251:0").unwrap();
+    let (at, to) = (between.local_addr().unwrap(), host.at);
+    let connections = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&connections);
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        for stream in between.incoming() {
+            let mut daemon = stream.unwrap();
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                // The whole knock is read, so that the answer is not lost to a reset.
+                let mut prefix = [0; 4];
+                daemon.read_exact(&mut prefix).unwrap();
+                daemon.read_exact(&mut vec![0; u32::from_le_bytes(prefix) as usize]).unwrap();
+                daemon.write_all(&Answer { n: 1, seq: 0, body: Ok(Reply::Data(b"no word"[..].into())) }.encode().unwrap()).unwrap();
+                kept.push(daemon);
+                continue;
+            }
+            // The next go to the host, from the daemon's address.
+            let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+            socket.bind(&std::net::SocketAddr::new(daemon.peer_addr().unwrap().ip(), 0).into()).unwrap();
+            socket.connect(&to.into()).unwrap();
+            let mut there = std::net::TcpStream::from(socket);
+            let (mut back, mut answered) = (there.try_clone().unwrap(), daemon.try_clone().unwrap());
+            std::thread::spawn(move || std::io::copy(&mut back, &mut answered));
+            std::thread::spawn(move || std::io::copy(&mut daemon, &mut there));
+        }
+    });
+    let daemon = client(at, 2, LONG, Arc::default());
+    let begun = Instant::now();
+    let made = daemon.create(ROOT_INO, b"x", 0o644);
+    assert!(made.is_ok(), "{made:?}");
+    assert!(begun.elapsed() < LONG / 4, "{:?}", begun.elapsed());
+    assert_eq!((connections.load(Ordering::SeqCst), host.history().len()), (2, 1));
 }
