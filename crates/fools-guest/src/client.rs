@@ -11,8 +11,9 @@
 //!   it, a copy may still send on it, up to its next look at the page. The hello
 //!   gives back the word the host answered the knock with, which shows the host
 //!   that its caller is still there: see `fools_proto::wire`. A copy closes the
-//!   connection it holds: in the hook after its start, before it says hello, or
-//!   else at its next question, once that has tried a new connection. While it
+//!   connection it holds: at its next look, if a call waits on it at the capture;
+//!   else in the hook after its start, before it says hello, or at its next
+//!   question, once that has tried a new connection. While it
 //!   still has its parent's address the host may take that for the parent's
 //!   close; the parent then opens another, with one more knock and hello, and
 //!   loses nothing.
@@ -214,13 +215,16 @@ impl Client {
     /// page changes.
     #[doc(hidden)]
     pub fn carried_on(&self, options: Options, sequence: impl Fn() -> u64 + Send + Sync + 'static, events: Arc<Events>) -> Self {
+        // Before `own`: `hello` sets `was` first and raises `seen` after, so a copy made while a
+        // hello is answered has a pair that is true, as a capture's has.
+        let seen = self.seen();
         Self {
             options,
             own: Mutex::new(locked(&self.own).clone()),
             sequence: Box::new(sequence),
             events,
             link: Mutex::default(),
-            seen: AtomicU64::new(self.seen()),
+            seen: AtomicU64::new(seen),
             counter: AtomicU64::new(self.counter()),
             greeted: Mutex::new(locked(&self.greeted).clone()),
             collisions: AtomicU64::new(self.collisions()),
@@ -454,10 +458,13 @@ impl Client {
     /// of the branch `was` names, and one this memory was told. In between, `was` names the
     /// branch of the answer and `seen` is still what the hello said. Where the answer put this
     /// memory on another branch, that is true: a fork's branch was cut at the `seen` its first
-    /// hello said, and a memory that was told nothing said 0, the beginning of every branch.
-    /// The other way round it would not be. The answer's version is the new branch's tip, and
-    /// another start from the same point may have made that branch longer than its cut: no
-    /// version of the old branch. A capture between the two copies a thread that stands
+    /// hello said, and a memory that was told nothing, or nothing of this volume, said 0, the
+    /// beginning of every branch. The other way round it would not be. The answer's version is
+    /// the new branch's tip, and another start from the same point may have made that branch
+    /// longer than its cut: no version of the old branch that this memory was told. Where the
+    /// old branch is shorter the host refuses a hello that says it, for good; where it is not,
+    /// a copy in another machine gets a branch cut there, with what its parent wrote after the
+    /// copy was made. A capture between the two copies a thread that stands
     /// between them, and the copy raises `seen` as well before it lets `link` go, so no hello
     /// is said from there; but it does not rest on that.
     ///
