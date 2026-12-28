@@ -9,7 +9,9 @@
 //!   the memory it was opened in was carried on from a point: a fork must
 //!   introduce itself anew. The hello gives back the word the host answered the
 //!   knock with, which shows the host that its caller is still there: see
-//!   `fools_proto::wire`.
+//!   `fools_proto::wire`. A copy closes the connection it leaves. While it still
+//!   has its parent's address the host may take that for the parent's close; the
+//!   parent then opens another, with one more knock and hello, and loses nothing.
 //! * An operation keeps its number however often it is sent, so the host does it
 //!   once.
 //! * The session that an operation's number counts in is given by the host and
@@ -445,9 +447,9 @@ impl Client {
     /// `seen` is raised first and `was` set after. A capture between the two copies a
     /// thread that stands between them, and the copy sets `was` as well before it lets
     /// `link` go, so no hello is ever said from there. And if one were, it would be true:
-    /// `was` changes its branch only at a fork's first hello. The new branch then ends where
-    /// it was cut, at the `seen` that was sent, so that `seen` is a version of both branches.
-    /// (Only this daemon could have made the new branch longer, and it has not been let on.)
+    /// `was` changes its branch only at a fork's first hello. The new branch was cut at the
+    /// `seen` that was sent, so that `seen` is a version of both branches, however long the new
+    /// one is by then: another start from the same point may have written to it already.
     ///
     /// What is kept of the answer is kept with the sequence the hello was said under, not the
     /// one of the moment it is stored. A copy made in between stores the same, and the
@@ -465,11 +467,13 @@ impl Client {
             Ok(_) => return Err(Miss::Again("a knock was answered with something else".into())),
             Err(refusal) => return Err(self.refused(sequence, refusal)),
         };
-        // From the look that took the word to the hello's last byte nothing here looks at the page, and
-        // nothing the hello is made of changes: `own` and `seen` are written only by whoever has this
-        // connection, which is this call. A memory copied in between says this very hello, under this
-        // mark, and the host takes it for this machine's, which it is. The look before an answer is
-        // taken then sends the copy away with nothing of it. The host's knock rests on both.
+        // The hello is worded here without another look at the page, and nothing it is made of changes
+        // meanwhile: `own` and `seen` are written only by whoever has this connection, which is this
+        // call. While it is sent the page is looked at only if a write does not go through, and a copy
+        // then stops with a part of this very hello sent, which is no hello. So a memory copied after the
+        // look that took the word says this hello, under this mark, or none, and the host takes it for
+        // this machine's, which it is. The look before an answer is taken then sends the copy away with
+        // nothing of it. The host's knock rests on both.
         let was = locked(&self.own).was.clone();
         let hello = Question::Hello { word, session, seen: self.seen(), was };
         let answer = link.ask(sequence, hello, left(ANSWER), go_on)?;

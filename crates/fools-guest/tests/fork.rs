@@ -632,17 +632,19 @@ fn the_worker_is_asked_who_calls_before_the_caller_is_given_its_word() {
 /// then says the hello its parent was about to say: the word its parent heard, under the knock's
 /// mark, with its parent's session, `seen` and `was`, on its parent's connection. The host cannot
 /// tell it from the parent's, and places it as the machine the worker named, whose words they are.
-/// What keeps that right is in the daemon, not in the word: the hello was worded before the
-/// capture, and no answer is taken without a look at the page. So the copy keeps nothing of what
-/// its parent was told, and knocks again as itself.
+/// What keeps that right is in the daemon, not in the word: the hello is worded from what the
+/// memory had at the capture, without a look at the page, and no answer is taken without one. So
+/// the copy keeps nothing of what its parent was told, and knocks again as itself.
 ///
-/// Would catch: a copy that takes the answer to the hello it said in its parent's words, and goes
-/// on as its parent, on its parent's branch or in its parent's session; or a hello worded after a
-/// look at the page, which the host would place as the parent's and which is not.
+/// Would catch: a copy that takes the answer to the hello it said in its parent's words. It would
+/// go on as its parent, on its parent's branch and in its parent's session; or, sent away at a
+/// later look, be cut where its parent was told the volume stood and not where its own memory had
+/// seen it. What that hello says, word by word, the next test holds.
 #[test]
 fn a_copy_that_gives_back_its_parents_word_says_its_parents_hello_and_keeps_nothing_of_the_answer() {
     // How often the capture fell where it was aimed: the daemon may be late for its look, and then
-    // the copy does not get as far as a hello.
+    // the copy does not get as far as a hello. Nor would it ever, in a daemon that looked at the page
+    // again before its hello: the test would then show nothing, and says so at its end.
     let mut hit = 0;
     for run in 0..6 {
         let host = Host::start("word-heard-then-copied");
@@ -711,7 +713,8 @@ fn a_copy_that_gives_back_its_parents_word_says_its_parents_hello_and_keeps_noth
         let recount = host.recount();
         assert!(recount.sound(), "run {run}: {:?}", recount.faults);
     }
-    assert!(hit > 0, "in six runs the capture never fell between the word and the hello");
+    let never = "the capture never fell between the word and the hello, or the daemon looks at the page again before it says hello";
+    assert!(hit > 0, "in six runs no copy said its parent's hello: {never}");
 }
 
 /// The same capture, and every word of the hello the copy says held to what the memory had: the word
@@ -827,7 +830,8 @@ fn a_copy_that_says_its_parents_hello_says_every_word_of_it() {
         assert!(!names(&daemon, ROOT_INO).contains(&"y".to_owned()), "run {run}");
         host.recount();
     }
-    assert!(hits.iter().all(|&hit| hit > 0), "the capture never fell between the word and the hello, in four runs of either: {hits:?}");
+    let never = "the capture never fell between the word and the hello, or the daemon looks at the page again before it says hello";
+    assert!(hits.iter().all(|&hit| hit > 0), "in four runs of either kind no copy said its parent's hello: {never}: {hits:?}");
 }
 
 /// Would catch: a word compared in part. All its 128 bits were made for the connection, and all

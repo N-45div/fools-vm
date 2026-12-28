@@ -8,10 +8,12 @@
 //! worker has named its machine, and an address is not given out again while its
 //! machine is there: so only that machine's memory hears the word. A hello that
 //! gives it back was worded by that memory. Said by the machine, or by a copy of
-//! its memory made after it took the word, it is the same hello to the last byte:
-//! the daemon words it without another look at its comeback page, and a copy
-//! drops the answer at its next look (`hello` in `fools-guest`'s `client.rs`). So
-//! it is the named machine's hello, and is placed as that. A knock or a hello that
+//! its memory made after it took the word, it is the same hello, byte for byte:
+//! the daemon words it without another look at its comeback page. While it sends
+//! it looks again only if a write does not go through, and a copy then stops with
+//! a part of that hello sent, which is none. And a copy drops the answer at its
+//! next look (`hello` in `fools-guest`'s `client.rs`). So it is the named
+//! machine's hello, and is placed as that. A knock or a hello that
 //! a machine left behind as it was removed makes nothing, whoever has its address
 //! by the time the host reads it: nobody heard the word it would need.
 

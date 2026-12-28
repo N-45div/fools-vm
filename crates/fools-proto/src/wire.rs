@@ -15,9 +15,9 @@
 //! answered, and an address is not given out again while its machine is there,
 //! so only the memory of the machine the worker named hears it. A hello with
 //! the word is that memory's: said by the machine, or by a copy of its memory
-//! made once it had the word, which says the same hello and keeps nothing of
-//! the answer. What a machine that is gone left behind gets no further than its
-//! knock.
+//! made between the word and the hello, which says the same hello and keeps
+//! nothing of the answer. What a machine that is gone left behind gets no
+//! further than its knock.
 
 use fools_store::{Attr, BranchId, Bytes, DirEntry, Ino, Op, OpResult, Seq, Version};
 

@@ -75,12 +75,15 @@ check in the daemon closes that gap: whatever it does after its last look at the
 comeback page, the copy does too. So the claim is not that the named machine says
 the hello. It is that the hello is the named machine's, whoever says it. The daemon
 words its hello from what it had at the knock, without another look at the page,
-so the copy says the same hello to the last byte, with its parent's session, `seen`
-and `was`. The host places it as the machine the worker named, which is right: those
-are that machine's words. And a daemon looks at the page before it takes any answer,
+so the copy says the same hello, byte for byte, with its parent's session, `seen`
+and `was`. While it sends, the daemon looks again only if a write does not go
+through; a copy then stops with a part of that hello sent, which is no hello. The
+host places the hello as the machine the worker named, which is right: those are
+that machine's words. And a daemon looks at the page before it takes any answer,
 so the copy keeps nothing of what its parent was told, and knocks again as itself.
-A test makes exactly this happen. An attack on the first wording of this section
-found it: that wording said the word shows who is speaking, and it does not.
+Two tests make exactly this happen: one holds where the host puts that hello, the
+other every word of it. An attack on the first wording of this section found it:
+that wording said the word shows who is speaking, and it does not.
 
 This rests on two things we do not control: that the worker's answer is true when
 it gives it, and that the network brings what is sent to an address only to the
@@ -185,7 +188,12 @@ holds what the first run did.
 mark differs from that of the connection's hello, so it is refused and opens its own.
 Only a question that was already on its way at the capture still has the old mark.
 It is the parent's, and is done on the parent's branch if at all; the fork does not
-use the answer and asks for itself.
+use the answer and asks for itself. A fork closes the parent's connection as it
+leaves it, and while it still has the parent's address the host may take that for
+the parent's own close. The parent then opens another connection and says hello
+again: one more knock, and nothing lost, since an operation keeps its session and
+its number. That is argued from how virtax carries connections into a fork, and no
+test here shows it.
 
 **A restart of the host** changes nothing here: the record is in the log, and the
 rest comes with the hello. A fork that says hello before its parent does gets its own
@@ -226,8 +234,9 @@ ends with 0 only if the log is sound.
 
 It counts again what the store promises. For every branch:
 
-- the store knows it and its parent, and reads them;
-- its tip is the same in the list of branches and when the store is asked for it;
+- the store knows it and its parent, reads them, and has the parent in its list of
+  branches;
+- the store tells its tip when asked, the same as in the list of branches;
 - its versions are 1, 2, 3, … up to its tip, with no gap and none beyond;
 - no operation id stands in its history twice;
 - up to its cut, its history is its parent's, record for record;
@@ -236,6 +245,13 @@ It counts again what the store promises. For every branch:
 - the branch that holds the volume's name is empty.
 
 A store that tells no branch at all is not sound: every volume has its main one.
+
+How far it reads is what the store itself tells. A history is read up to the lesser
+of its two tips and one page beyond at most, and a branch whose tip the store will
+not tell not past its first page. What a parent did after a cut is read up to the
+parent's lesser tip, and no further once a page does not go on from the one before.
+A store on a real log tells one tip and reads in order; the stores of the tests do
+not, and an attack found two that the recount read without end.
 
 And one promise of the service, which the store cannot see, because it looks for
 an id in one branch's history only: in the whole volume, one operation id is one
@@ -267,11 +283,13 @@ It does not show:
 - that a write at an offset the machine named, which is its file's end, is not an
   append, or that a time the machine named, which is its record's own, is not
   "now". One question could have given both, so such a pair passes;
-- which of the records under one id is the wrong one. It tells the first that fits
-  none of those before it, in the order it reads the branches;
+- which of the records under one id is the wrong one. It tells each record that no
+  one question gives together with all the records of that id it took before it,
+  in the order it reads the branches, and a record it tells is not taken;
 - that two operations never share a print. For each id it keeps 128 bits of the
   operation, not the operation, whose bytes may be many;
-- anything about a branch after its first gap, or after a record beyond its tip;
+- anything about a branch after its first gap or after a record beyond its tip, or
+  about a branch whose tip the store will not tell: none of that one is counted;
 - anything the store's own code reads wrongly: it reads through that code;
 - that everything a program was told is in the log. The tests that compare a log
   with what the clients were told show that; the recount knows no client.
@@ -429,8 +447,12 @@ machine is on is in the log.
   writers sharing syncs; a host of another version, which a daemon gives up on at
   once and says why; a daemon of protocol 3 told so; a worker slower than the host
   waits for it, refused in time and let in at the next knock; a word whose every
-  bit is drawn; a hello that cannot be read, and something else than a hello after
-  a knock. *Does not show:* anything about real networks or virtax.
+  bit is drawn, and whose halves are drawn apart; a hello that cannot be read, and
+  something else than a hello after a knock, a second knock among it; the worker
+  asked once for a connection, at its knock; a connection that never knocks, or
+  never says hello, ended after 10 s; a daemon that waits looking at the page some
+  fifty times a second; a knock answered with something else than a word, asked
+  again. *Does not show:* anything about real networks or virtax.
 - **Forks in one process** (`fools-guest/tests/fork.rs`). A fork is a second client
   with a copy of the first one's memory, at another machine's address and with another
   `sequence`. *Shows:* the cut; an operation caught before and after the host did it,
@@ -439,17 +461,20 @@ machine is on is in the log.
   before the parent's; daemons started anew; a wake; the parent's address and its late
   answer; each refusal, a memory of another volume among them; a knock and a hello
   that a machine sent in one go before it was gone, at an address that a booted
-  machine, a fork or a woken machine has when the worker is asked, making nothing; a
+  machine, a fork or a woken machine has when the worker is asked, making nothing,
+  all three together and each on its own with what the host answered; a
   hello with no word, a changed one, one that differs in any single bit or another
-  connection's, refused; a hello whose
+  connection's, before or after that one said hello with it, refused; a hello whose
   machine is gone after it heard the word, counted for that machine and not for the
   next at its address; a copy made while its knock waits, which does not wait for
   its parent's word; a copy made between the word and the hello, which says its
-  parent's hello, is placed as its parent, keeps nothing of the answer and knocks
+  parent's hello in every word, in a daemon that was told before and in a fork's
+  first hello, is placed as its parent, keeps nothing of the answer and knocks
   again as itself; a second start from one point, whose operations are not
   answered with the first's; two memories forced onto one session. In random runs of up to 40
   machines, repeatable from a seed, with lost messages, captures in the middle of
-  operations, wakes, crashes of daemons and restarts of the host, every branch's log
+  operations, appends among them that land further on in the fork than in its
+  parent, wakes, crashes of daemons and restarts of the host, every branch's log
   is exactly what its clients were told and shares its parent's exactly up to the cut,
   and the recount below finds it sound. *Does not show:* a real capture: the copy is
   made of the fields that matter, not of a machine's memory.
@@ -466,23 +491,26 @@ machine is on is in the log.
 - **The bytes** (`fools-proto/tests/codec.rs`). Every message comes back as it was;
   cut, changed and random bytes give an error or a message, never a panic; a knock
   of an older version says which.
-- **The recount** (the tests in `fools-host/src/check.rs`; `recount_oracle.rs` and
-  `recount_batches.rs` beside `host_process.rs`, which runs the program;
-  `fools-guest/tests/recount_in_flight.rs`). A store that tells its records or its
+- **The recount** (the tests in `fools-host/src/check.rs`; `recount_oracle.rs`,
+  `recount_tips.rs` and `recount_batches.rs` beside `host_process.rs`, which runs
+  the program; `fools-guest/tests/recount_in_flight.rs`). A store that tells its records or its
   branches other than they are, over a real one. An oracle that knows nothing of
   the recount's code and tries every question the host could have filled in, on
   20 thousand small random volumes whose branches share numbers (400 thousand once,
   on 2026-12-28). And the real host. *Shows:* each thing the recount checks, found
   when it is not so, and a sound log not faulted: an append that landed elsewhere
   on two branches, a time that was "now" on both. The recount tells a fault for
-  exactly the records the oracle finds no question for, and says sound exactly
-  where one question gives all the records of each id. Appends and times left to
+  exactly the records the oracle finds no question for, by branch and version, and
+  says sound exactly where one question gives all the records of each id; the
+  random volumes are counted to hold what the rule is for. Appends and times left to
   the host that are under way at a capture and sent again by two forks, a fork of a
-  fork, a second start and a wake recount sound; so do some four hundred batches on
-  three branches at once. A store that will not read a branch, tells a tip of the
-  largest number, gives the same page again or never ends, ends nothing and is read
-  to an end. *Does not show:* that it finds what nobody thought of; the oracle
-  shares the rule's words with the recount, though not its code.
+  fork, a second start and a wake recount sound, also where every copy is done
+  before its parent; so do some four hundred batches on three branches at once. A
+  store that will not read a branch or tell its tip, tells a tip of the largest
+  number in its list or when asked, leaves a parent out of its list, gives the same
+  page again or never ends, ends nothing and is read to an end. *Does not show:*
+  that it finds what nobody thought of; the oracle shares the rule's words with the
+  recount, though not its code.
 - **Planted bugs** (`scripts/mutants service`). 123 known mistakes put into a copy of
   the host, the recount, the daemon or the messages, one at a time: 34, 51, 26 and
   12. 27 of them came out of the attacks on the handshake and the recount: bugs
@@ -508,9 +536,10 @@ machine is on is in the log.
   shown. Under protocol 4 both passed every time they were run on 2026-12-28:
   `7-share` twice, 12 checks, and `8-restart` four times, 6 checks and then 7,
   since it also checks that the log was opened anew; the last of the one and the
-  last two of the other with the service as it is now. In the last the log held 425 thousand commits and the
-  writer was 7.1 s without the host. The service's image was changed twice that day,
-  and each time the log opened with every commit it had: 200,765, then 400,096.
+  last two of the other with the service as it is now. In the last the log held
+  425 thousand commits and the writer was 7.1 s without the host. The service's
+  image was changed twice that day, and each time the log opened with every commit
+  it had: 200,765, then 400,096.
 - **A fork on a cluster** (`scripts/experiments/9-fork.sh`; virtax 0.1.23, one
   worker, 2026-12-28). A machine appends numbered lines to a file through one open
   handle and is captured and forked in the middle of that, while a third machine
