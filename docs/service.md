@@ -553,17 +553,22 @@ machine is on is in the log.
   shown. Under protocol 4 both passed every time they were run on 2026-12-28:
   `7-share` twice, 12 checks, and `8-restart` four times, 6 checks and then 7,
   since it also checks that the log was opened anew; the last of the one and the
-  last two of the other with the service as it is now. In the last the log held
-  425 thousand commits and the writer was 7.1 s without the host. The service's
-  image was changed twice that day, and each time the log opened with every commit
-  it had: 200,765, then 400,096.
+  last two of the other with protocol 4's second build. In the last of those the
+  log held 425 thousand commits and the writer was 7.1 s without the host. The
+  service's image was changed twice that day, and each time the log opened with
+  every commit it had: 200,765, then 400,096. `8-restart` was then run a fifth time,
+  with the third build, the last of that day and the first made on the virtax host
+  itself: its 7 checks passed, and the log was opened with 436,873 commits. At that
+  third change of image the log had opened with 428,772 commits and no torn end;
+  its count just before was not written down.
 - **A fork on a cluster** (`scripts/experiments/9-fork.sh`; virtax 0.1.23, one
   worker, 2026-12-28). A machine appends numbered lines to a file through one open
   handle and is captured and forked in the middle of that, while a third machine
   writes before and after. Then `fools-host` is killed, an idle machine is forked,
   the fork's daemon is crashed, and a copy of the log is read by the recount. 47
-  checks. Run ten times under protocol 4: six with its first build, four with the
-  service as it is now. Eight runs passed all 47, the last five among them. Two
+  checks. Run eleven times under protocol 4: six with its first build, four with
+  its second and one with its third, the last of that day. Nine runs passed all 47,
+  the last six among them. Two
   passed 46: the script looked for the restarted host's line 5 s after the kill,
   and the host needed longer to read its log. The script waits for the line now.
   *Shows:* the fork is told its own id and is on a branch of its own, cut at the
@@ -579,12 +584,13 @@ machine is on is in the log.
   and its copy of the growing file stood still; its own first hello, in the hook
   after its start, was answered at the first try in 6 to 302 ms. The fork's new
   daemon, with no memory, was on the fork's branch. **A write under way at the
-  capture** was met in six of the ten runs: in two of five with a writer that rests
+  capture** was met in six of the eleven runs: in two of six with a writer that rests
   2 ms after each line, and in four of five with one that does not rest. Each time
   the fork sent it again in its parent's session and the recount found it once on
   each side, as one operation. The log all runs wrote to, the one from day 3, grew
-  from 205 to 425 thousand commits and from 24 to 43 branches, and the recount found
-  it sound each time, the last four times by its rule as it is now. Under protocol
+  from 205 to 436 thousand commits and from 24 to 45 branches, and the recount found
+  it sound each time: the last five times by the rule it has now for an id on more
+  than one branch, the last of them with its reading held to the tips as well. Under protocol
   3 the script had been run ten times before: the first misread the daemon's status
   and 11 checks could not be made, the nine after passed all 47. *Does not show:*
   two forks of one point, a fork of a fork, a second start from one point, a
