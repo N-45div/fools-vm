@@ -21,7 +21,10 @@
 # - undoing a failed batch in forward order: each step pops the newest record of
 #   its branch, whatever the order;
 # - not releasing the key when a failed branch is undone: the store is poisoned
-#   by then and answers no `branch` call.
+#   by then and answers no `branch` call;
+# - a connection that has ended kept as its machine's speaker (`Job::Gone` not
+#   dropping it): nobody can send on a connection that has ended, and the next
+#   hello of its machine replaces it.
 set -uo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
@@ -177,52 +180,86 @@ mutant fork-put-on-its-parents-branch committer.rs \
 
 mutant fork-cut-at-the-parents-tip committer.rs \
     'let cut = Version { branch: was.branch, seq: seen };' \
-    'let cut = Version { branch: was.branch, seq: tip };'
-
-mutant bindings-by-session-alone committer.rs \
-    'self.bound.entry(session).or_default().insert(who.id.clone(), Binding { branch, conn });' \
-    'self.bound.insert(session, HashMap::from([(who.id.clone(), Binding { branch, conn })]));'
+    'let cut = Version { branch: was.branch, seq: end };'
 
 mutant identity-from-the-hello server.rs \
-    'let caller = Caller { conn, session };' \
-    'let caller = Caller { conn, session };
-    let who = was.as_ref().map_or(who.clone(), |was| fools_proto::wire::Who { id: was.machine.clone(), ..who.clone() });'
+    'let (tip, said) = volume.hello(' \
+    'let who = was.as_ref().map_or(who.clone(), |was| fools_proto::wire::Who { id: was.machine.clone(), ..who.clone() });
+    let (tip, said) = volume.hello('
 
 mutant no-mark-check server.rs \
     '_ if ask.mark != hello.mark =>' \
     '_ if false =>'
 
+# A hello of a memory that was not carried on since it was told who it is, held up until its machine
+# was gone and another had its address.
+mutant word-of-a-machine-that-is-gone-makes-a-branch committer.rs \
+    'if mark == was.mark {' \
+    'if false {'
+
 mutant branch-made-without-a-look committer.rs \
     'match self.branches.get(&who.id) {' \
     'match None::<&(BranchId, Version)> {'
+
+mutant second-start-from-a-point-refused committer.rs \
+    'Some((branch, origin)) if *origin == cut => {' \
+    'Some((branch, origin)) if *origin == cut && false => {'
 
 mutant branches-not-read-at-open volume.rs \
     'let branches = store.branches();' \
     'let branches = Vec::new();'
 
 mutant seen-beyond-the-tip-accepted committer.rs \
-    'if seen > tip {' \
+    'if seen > end {' \
     'if false {'
 
 mutant contradiction-accepted committer.rs \
     'if branch != was.branch {' \
     'if false {'
 
-mutant late-hello-of-a-crashed-daemon-accepted committer.rs \
-    '.any(|bound| bound.conn > conn)' \
-    '.any(|_| false)'
+mutant volume-name-not-compared committer.rs \
+    'if was.volume != self.volume {' \
+    'if false {'
 
-mutant late-hello-takes-the-session-back committer.rs \
-    '.is_some_and(|bound| bound.conn > conn)' \
+mutant memory-of-another-volume-that-saw-nothing-stranded committer.rs \
+    'if seen == 0 {' \
+    'if false {'
+
+# Another name after every start of the host.
+mutant volume-name-not-kept-in-the-log volume.rs \
+    'let branch = store.branch(BranchId::MAIN, 0, &format!("{NAMED}{id:032x}"))?;' \
+    'let branch = BranchId::MAIN;'
+
+mutant machine-id-that-names-a-volume-accepted committer.rs \
+    'if who.id.starts_with(NAMED) {' \
+    'if false {'
+
+mutant same-session-given-twice committer.rs \
+    'self.next = session.wrapping_add(1);' \
+    'self.next = session;'
+
+# Also what a second start from one point is given, while its first run still speaks.
+mutant new-session-is-the-machines-last committer.rs \
+    'let session = session.unwrap_or_else(|| self.issue());' \
+    'let session = session.or_else(|| self.newest.get(&who.id).and_then(|conn| self.speaking.get(conn)).map(|speaker| speaker.session)).unwrap_or_else(|| self.issue());'
+
+# A hello older than its machine's newest connection: of a daemon that crashed with it on the way,
+# or of a connection given up for another.
+mutant late-hello-of-a-crashed-daemon-accepted committer.rs \
+    '.is_some_and(|newer| *newer > conn)' \
     '.is_some_and(|_| false)'
 
+mutant older-connection-commits-after-a-newer-hello committer.rs \
+    'self.speaking.remove(&older);' \
+    'let _ = older;'
+
 mutant commit-on-any-connection committer.rs \
-    '.find(|bound| bound.conn == conn)' \
-    '.find(|_| true)'
+    'let Some(&Speaker { session, branch }) = self.speaking.get(&conn) else {' \
+    'let Some(&Speaker { session, branch }) = self.speaking.get(&conn).or_else(|| self.speaking.values().next()) else {'
 
 mutant hello-answered-before-the-queue committer.rs \
-    'hellos.push((self.attach(&mut store, caller, who, seen, was), answer));' \
-    'let attached = self.attach(&mut store, caller, who, seen, was);
+    'hellos.push((self.attach(&mut store, greeting), answer));' \
+    'let attached = self.attach(&mut store, greeting);
                     let seq = attached.as_ref().map_or(0, |attached| tip(&store, attached.branch));
                     let _ = answer.send((seq, attached.map(Reply::Hello)));
                     if false {
@@ -233,13 +270,14 @@ mutant duplicate-not-compared committer.rs \
     'duplicate: true, .. }) if !repeats(store, seq, &one) =>' \
     'duplicate: true, .. }) if !repeats(store, seq, &one) && false =>'
 
+# A repetition compared with the record without filling it in as it was filled in then.
 mutant filled-in-end-taken-for-a-collision committer.rs \
-    'if fill.end => (ino, data) == (to, written),' \
-    'if false => (ino, data) == (to, written),'
+    'filled(one.asked.clone(), one.fill, record.time_ns, store, before)' \
+    'filled(one.asked.clone(), Fill { end: false, ..one.fill }, record.time_ns, store, before)'
 
 mutant filled-in-time-taken-for-a-collision committer.rs \
-    '(fill.atime || atime_ns == atime)' \
-    '(atime_ns == atime)'
+    'filled(one.asked.clone(), one.fill, record.time_ns, store, before)' \
+    'filled(one.asked.clone(), Fill { atime: false, mtime: false, ..one.fill }, record.time_ns, store, before)'
 
 # ---- the service: the recount of a log (`fools-host check`) ----
 # A checker that cannot find a fault proves nothing by finding none.
@@ -357,8 +395,8 @@ mutant recount-accepts-commits-on-the-branch-of-the-name check.rs \
 crate=fools-guest
 
 mutant old-connection-used-again client.rs \
-    'Some(open) if open.sequence == sequence && open.session == session => open,' \
-    'Some(open) if open.session == session => open,'
+    'Some(open) if open.sequence == sequence && Some(open.session) == session => open,' \
+    'Some(open) if Some(open.session) == session => open,'
 
 mutant answer-to-the-parent-used link.rs \
     'if !(wait.go_on)() {
@@ -366,6 +404,23 @@ mutant answer-to-the-parent-used link.rs \
         }
         let rest' \
     'let rest'
+
+# The look at the page while a hello waits: a copy made meanwhile takes the answer its parent's hello was given.
+mutant copy-takes-the-answer-to-a-hello client.rs \
+    'hello, left(ANSWER), || (self.sequence)() == sequence)?;' \
+    'hello, left(ANSWER), || true)?;'
+
+# What a hello was answered kept under the sequence of the moment it is kept, not the one it was said under.
+mutant hello-kept-under-the-sequence-of-the-moment client.rs \
+    'self.lost.store(false, Ordering::Relaxed);
+                let mut own = locked(&self.own);' \
+    'self.lost.store(false, Ordering::Relaxed);
+                let sequence = (self.sequence)();
+                let mut own = locked(&self.own);'
+
+mutant refusal-without-a-number-asked-again link.rs \
+    'let unread = answer.n == 0 && answer.body.is_err();' \
+    'let unread = false;'
 
 mutant new-counter-for-each-try client.rs \
     'loop {
@@ -379,19 +434,29 @@ mutant new-counter-for-each-try client.rs \
             let tried = self.once(&mut locked(&self.link), &question, &mut sent_in);'
 
 mutant sent-operation-moved-to-a-new-session client.rs \
-    'let session = sent_in.unwrap_or_else(|| self.session());' \
-    'let session = self.session();'
+    'let session = sent_in.or_else(|| self.own_in(sequence));' \
+    'let session = self.own_in(sequence);'
+
+# The session an operation was sent in is not kept for the next try: after a wake, or after another
+# thread's collision, it is sent again in another and done twice.
+mutant session-of-a-sent-operation-forgotten client.rs \
+    '*sent_in = Some(open.session);' \
+    'let _ = open.session;'
 
 mutant session-kept-after-a-collision client.rs \
-    'own.session = draw()?;' \
-    ''
+    'own.session = None;' \
+    'let _ = &mut own;'
+
+mutant session-kept-when-the-memory-is-carried-on client.rs \
+    '.filter(|(_, given_in)| *given_in == sequence)' \
+    '.filter(|_| true)'
 
 mutant seen-raised-after-the-answer-is-out client.rs \
     'self.seen.fetch_max(answer.seq, Ordering::Relaxed);
                 *kept' \
     '// This one only when the next one comes.
                 static LATE: Mutex<std::collections::BTreeMap<u128, Seq>> = Mutex::new(std::collections::BTreeMap::new());
-                let late = locked(&LATE).insert(self.session(), answer.seq);
+                let late = locked(&LATE).insert(open.session, answer.seq);
                 self.seen.fetch_max(late.unwrap_or(0), Ordering::Relaxed);
                 *kept'
 
@@ -409,12 +474,25 @@ mutant seen-not-raised-by-a-hello client.rs \
     'self.lost'
 
 mutant was-kept-from-the-first-hello client.rs \
-    'locked(&self.own).was = Some(Was { machine: attached.who.id.clone(), branch: attached.branch });' \
-    'locked(&self.own).was.get_or_insert(Was { machine: attached.who.id.clone(), branch: attached.branch });'
+    'own.was = Some(Was {' \
+    'own.was.get_or_insert(Was {'
 
-mutant untold-copies-share-a-session client.rs \
-    'if new && made_in != sequence =>' \
-    'if new && made_in != sequence && false =>'
+# What the status shows of a memory that was carried on: what its parent was told, as its own.
+mutant status-shows-what-the-parent-was-told client.rs \
+    '.filter(|(said_in, _)| *said_in == sequence)' \
+    '.filter(|_| true)'
+
+mutant status-shows-the-parents-session client.rs \
+    'self.own_in((self.sequence)())' \
+    'locked(&self.own).session.map(|(session, _)| session)'
+
+mutant hello-in-a-hook-connects-for-longer-than-it-was-given client.rs \
+    'Link::open(self.options.host, self.options.local, left(CONNECT))' \
+    'Link::open(self.options.host, self.options.local, CONNECT)'
+
+mutant hello-in-a-hook-waits-longer-than-it-was-given client.rs \
+    'hello, left(ANSWER),' \
+    'hello, ANSWER,'
 
 mutant no-hello-before-a-capture service.rs \
     'let what = if moment == Hook::BeforeCapture { "who-before-capture" } else { "who-in-hook" };' \
@@ -422,6 +500,10 @@ mutant no-hello-before-a-capture service.rs \
             return Ok(Response::new(HookAnswer { done: true }));
         }
         let what = "who-in-hook";'
+
+mutant mounted-without-a-comeback-page service.rs \
+    'anyhow::ensure!(self.state.page.is_some(),' \
+    'anyhow::ensure!(self.state.page.is_some() || true,'
 
 # ---- the service: the messages ----
 
@@ -434,6 +516,31 @@ mutant origin-without-its-version codec.rs \
 mutant seen-cut-to-32-bits codec.rs \
     'out.u64(*seen);' \
     'out.u64(u64::from(*seen as u32));'
+
+# What protocol 3 added: a session that may be absent, the volume's name, and the mark.
+mutant hello-session-cut-to-64-bits codec.rs \
+    'out.u128(session);' \
+    'out.u128(u128::from(session as u64));'
+
+mutant hello-asks-for-a-new-session-always codec.rs \
+    'out.option(*session, |out, session| {' \
+    'out.option(None::<u128>, |out, session| {'
+
+mutant was-volume-cut-to-64-bits codec.rs \
+    'out.u128(was.volume);' \
+    'out.u128(u128::from(was.volume as u64));'
+
+mutant was-without-its-mark codec.rs \
+    'out.u64(was.mark);' \
+    'out.u64(0);'
+
+mutant attached-volume-cut-to-64-bits codec.rs \
+    'out.u128(*volume);' \
+    'out.u128(u128::from(*volume as u64));'
+
+mutant attached-session-cut-to-64-bits codec.rs \
+    'out.u128(*session);' \
+    'out.u128(u128::from(*session as u64));'
 
 # ---- running them ----
 
