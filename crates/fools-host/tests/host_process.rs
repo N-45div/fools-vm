@@ -138,3 +138,47 @@ fn it_refuses_to_start_without_what_a_worker_gives() {
     assert!(!ended.status.success());
     assert!(String::from_utf8_lossy(&ended.stderr).contains("no --config="));
 }
+
+/// `fools-host check LOG`: the recount of a copy of a log, by the binary a worker has anyway.
+#[test]
+fn it_recounts_a_copy_of_a_log_and_says_whether_it_is_sound() {
+    use fools_store::{LogStore, OpId, Request, Store};
+    let dir = Scratch::new("check");
+    let log = dir.0.join("copy.log");
+    let check = |path: &std::path::Path| {
+        let done = Command::new(env!("CARGO_BIN_EXE_fools-host")).arg("check").arg(path).output().unwrap();
+        (done.status.code(), String::from_utf8_lossy(&done.stdout).into_owned())
+    };
+    {
+        let mut store = LogStore::open(&log).unwrap();
+        let mut send = |branch, counter, name: &str| {
+            let op = Op::Create { parent: ROOT_INO, name: name.to_owned().into(), mode: 0o644 };
+            store.commit(Request { branch, id: OpId { session: 7, counter }, time_ns: 0, op }).unwrap().seq
+        };
+        let cut = send(BranchId::MAIN, 1, "before");
+        // Under way at the capture: done by the parent, and by the fork on its own branch.
+        send(BranchId::MAIN, 2, "under way");
+        send(BranchId::MAIN, 3, "the parent's");
+        drop(send);
+        let fork = store.branch(BranchId::MAIN, cut, "mch_fork").unwrap();
+        let mut send = |counter, name: &str| {
+            let op = Op::Create { parent: ROOT_INO, name: name.to_owned().into(), mode: 0o644 };
+            store.commit(Request { branch: fork, id: OpId { session: 7, counter }, time_ns: 0, op }).unwrap();
+        };
+        send(2, "under way");
+        send(3, "the fork's");
+    }
+    let (code, said) = check(&log);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("branch 0 (main): tip 3, 3 of its own, 1 sessions"), "{said}");
+    let fork = "branch 1 \"mch_fork\" from branch 0 at version 1: tip 3, 2 of its own, 1 sessions; \
+                2 operation ids on both sides of the cut, 1 of them the same operation, under way at the capture";
+    assert!(said.contains(fork), "{said}");
+    assert!(said.contains("sound: 2 branches, 5 commits"), "{said}");
+
+    // A log that is not one, and one that is not there: no verdict, and nothing made.
+    std::fs::write(dir.0.join("other"), b"not a log at all").unwrap();
+    assert_eq!(check(&dir.0.join("other")).0, Some(1));
+    assert_eq!(check(&dir.0.join("missing")).0, Some(1));
+    assert!(!dir.0.join("missing").exists());
+}

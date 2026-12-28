@@ -1,4 +1,5 @@
 //! fools-host: the process a virtax worker runs for `[[cluster.host_services]]`.
+//! `fools-host check LOG` instead reads a copy of a volume's log and says whether it is sound.
 
 use anyhow::{Context, Result};
 use fools_host::flags::{Config, Flags};
@@ -7,7 +8,15 @@ use tokio::net::TcpListener;
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<()> {
-    let flags = Flags::parse(std::env::args().skip(1))?;
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // `fools-host check LOG` reads a copy of a volume log and says whether it is sound.
+    if let [word, log] = arguments.as_slice() {
+        if word == "check" {
+            let sound = fools_host::check::run(std::path::Path::new(log))?;
+            std::process::exit(i32::from(!sound));
+        }
+    }
+    let flags = Flags::parse(arguments.into_iter())?;
     let text = std::fs::read_to_string(&flags.config).with_context(|| format!("cannot read {}", flags.config.display()))?;
     let config = Config::parse(&text)?;
     let path = config.store_beside(&flags.config);
