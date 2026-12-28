@@ -465,6 +465,11 @@ impl Client {
             Ok(_) => return Err(Miss::Again("a knock was answered with something else".into())),
             Err(refusal) => return Err(self.refused(sequence, refusal)),
         };
+        // From the look that took the word to the hello's last byte nothing here looks at the page, and
+        // nothing the hello is made of changes: `own` and `seen` are written only by whoever has this
+        // connection, which is this call. A memory copied in between says this very hello, under this
+        // mark, and the host takes it for this machine's, which it is. The look before an answer is
+        // taken then sends the copy away with nothing of it. The host's knock rests on both.
         let was = locked(&self.own).was.clone();
         let hello = Question::Hello { word, session, seen: self.seen(), was };
         let answer = link.ask(sequence, hello, left(ANSWER), go_on)?;

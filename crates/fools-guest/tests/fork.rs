@@ -518,6 +518,93 @@ fn the_worker_is_asked_who_calls_before_the_caller_is_given_its_word() {
     assert_eq!((told.who.id.as_str(), told.branch, names(&booted, ROOT_INO)), ("mch_new", MAIN, vec!["booted".to_owned(), "x".into()]));
 }
 
+/// A capture can fall between the look that lets the word be taken and the hello that gives it back,
+/// and no look closes that gap: what the daemon does after its last look, a copy does too. The copy
+/// then says the hello its parent was about to say: the word its parent heard, under the knock's
+/// mark, with its parent's session, `seen` and `was`, on its parent's connection. The host cannot
+/// tell it from the parent's, and places it as the machine the worker named, whose words they are.
+/// What keeps that right is in the daemon, not in the word: the hello was worded before the
+/// capture, and no answer is taken without a look at the page. So the copy keeps nothing of what
+/// its parent was told, and knocks again as itself.
+///
+/// Would catch: a copy that takes the answer to the hello it said in its parent's words, and goes
+/// on as its parent, on its parent's branch or in its parent's session; or a hello worded after a
+/// look at the page, which the host would place as the parent's and which is not.
+#[test]
+fn a_copy_that_gives_back_its_parents_word_says_its_parents_hello_and_keeps_nothing_of_the_answer() {
+    // How often the capture fell where it was aimed: the daemon may be late for its look, and then
+    // the copy does not get as far as a hello.
+    let mut hit = 0;
+    for run in 0..6 {
+        let host = Host::start("word-heard-then-copied");
+        let (mark, armed, looks) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+        let sequence = {
+            let (mark, armed, looks, machines) = (Arc::clone(&mark), Arc::clone(&armed), Arc::clone(&looks), host.machines.clone());
+            move || {
+                let now = mark.load(Ordering::SeqCst);
+                // The look that lets the word be taken; the capture comes right after it.
+                if armed.swap(false, Ordering::SeqCst) {
+                    carry_on(&mark, &machines);
+                }
+                looks.fetch_add(1, Ordering::SeqCst);
+                now
+            }
+        };
+        let aimed = Arc::new(AtomicBool::new(false));
+        // Each hello the host let in: the mark it was said under, and what it was told.
+        let placed: Arc<Mutex<Vec<(u64, Attached)>>> = Arc::default();
+        let through = {
+            let (aimed, armed, looks, placed) = (Arc::clone(&aimed), Arc::clone(&armed), Arc::clone(&looks), Arc::clone(&placed));
+            proxy::start_with(
+                host.at,
+                |_| Fate::Pass,
+                move |ask, answer| match (&ask.body, &answer.body) {
+                    (Question::Knock, Ok(Reply::Word(_))) if aimed.swap(false, Ordering::SeqCst) => {
+                        // Right after a look while it waits: the next comes once the word is there, or 20 ms from now.
+                        let (before, since) = (looks.load(Ordering::SeqCst), Instant::now());
+                        while looks.load(Ordering::SeqCst) == before && since.elapsed() < LONG {
+                            std::thread::sleep(Duration::from_micros(50));
+                        }
+                        armed.store(true, Ordering::SeqCst);
+                    }
+                    (Question::Hello { .. }, Ok(Reply::Hello(told))) => placed.lock().unwrap().push((ask.mark, told.clone())),
+                    _ => {}
+                },
+            )
+        };
+        let options = Options { host: through.at, local: Some(address(2)), patience: LONG };
+        let daemon = Client::new(options, sequence, Arc::new(Events::default()));
+        daemon.commit(create("x")).unwrap();
+        host.client(3).commit(create("y")).unwrap();
+        let parents = daemon.session().unwrap();
+        // The hello in the hook before a capture; the machine is captured in it, and its memory goes on in place.
+        aimed.store(true, Ordering::SeqCst);
+        let greeted = daemon.greet(LONG).0.unwrap();
+
+        let placed = placed.lock().unwrap().clone();
+        let told: Vec<_> = placed.iter().map(|(mark, told)| (*mark, told.who.id.as_str(), told.branch, told.session == parents)).collect();
+        // The parent's first hello and the copy's own; between them, if the capture fell where it was
+        // aimed, the hello the copy said in its parent's words: placed as the parent's, in its session.
+        let (first, own, parents_words) = ((0, "mch_2", MAIN, true), (1, "mch_fork", FIRST, false), (0, "mch_2", MAIN, true));
+        if told == [first, parents_words, own] {
+            hit += 1;
+        } else {
+            assert_eq!(told, [first, own], "run {run}");
+        }
+        // The copy is the fork, cut at what its memory had seen and not at what its parent was told.
+        assert_eq!((greeted.who.id.as_str(), greeted.branch, greeted.origin), ("mch_fork", FIRST, at(MAIN, 1)), "run {run}");
+        assert_eq!((daemon.greeted(), daemon.session()), (Some(Ok(greeted.clone())), Some(greeted.session)), "run {run}");
+        // Nothing was done under the hello in its parent's words. What the copy does next is its own.
+        let done = daemon.commit(create("of the copy")).unwrap();
+        assert_eq!(host.history_of(MAIN).len(), 2, "run {run}");
+        let history = host.history_of(FIRST);
+        assert_eq!((history.len() as Seq, history.last().unwrap().id.session), (done.seq, greeted.session), "run {run}");
+        let recount = host.recount();
+        assert!(recount.sound(), "run {run}: {:?}", recount.faults);
+    }
+    assert!(hit > 0, "in six runs the capture never fell between the word and the hello");
+}
+
 /// Would catch: a word compared in part. All its 128 bits were made for the connection, and all
 /// must come back.
 #[test]

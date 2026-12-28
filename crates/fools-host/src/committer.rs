@@ -309,9 +309,9 @@ impl Committer {
             return Ok(self.recorded(&who.id));
         }
         // Told who it is under this very mark, the memory was not carried on from a point
-        // since, so it is still in that machine: and the worker names another. A hello is said
-        // by whoever has its address when the worker is asked (see `server.rs`), so this is not
-        // a word of a machine that is gone: one of the worker's two answers was wrong. Nothing
+        // since, so it is still in that machine: and the worker names another. A hello is worded
+        // by the memory of the machine the worker named at its knock (see `server.rs`), so this is
+        // not a word of a machine that is gone: one of the worker's two answers was wrong. Nothing
         // is made on a contradiction, and the next hello may find the worker of one mind.
         if mark == was.mark {
             log!("a hello of machine {} came from the address machine {} has now: not placed", was.machine, who.id);

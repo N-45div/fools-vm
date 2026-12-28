@@ -11,10 +11,13 @@
 //! its machine is removed and its address given to another, and the worker,
 //! asked then, names the other. So the host asks the worker at the knock,
 //! answers with a word made for this connection, and takes a hello only if it
-//! gives that word back. Whoever does was there to hear it, after the worker
-//! had answered; an address is not given out again while its machine is there;
-//! so the machine the worker named is the one that says hello. What a machine
-//! that is gone left behind gets no further than its knock.
+//! gives that word back. The word goes to the address after the worker has
+//! answered, and an address is not given out again while its machine is there,
+//! so only the memory of the machine the worker named hears it. A hello with
+//! the word is that memory's: said by the machine, or by a copy of its memory
+//! made once it had the word, which says the same hello and keeps nothing of
+//! the answer. What a machine that is gone left behind gets no further than its
+//! knock.
 
 use fools_store::{Attr, BranchId, Bytes, DirEntry, Ino, Op, OpResult, Seq, Version};
 
@@ -51,7 +54,7 @@ pub enum Question {
     Knock,
     /// Opens the connection for a session; it replaces the machine's earlier one.
     Hello {
-        /// The word this connection's knock was answered with: the caller was there to hear it.
+        /// The word this connection's knock was answered with: the memory that words this heard it.
         word: u128,
         /// A session the host gave this memory before: to go on in it, or to send again an
         /// operation that was sent in it. Absent to be given a new one. A machine can be

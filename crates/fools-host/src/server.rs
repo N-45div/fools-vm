@@ -4,10 +4,16 @@
 //! logged, and why it ended.
 //!
 //! The worker is asked before the caller is given its word, and a hello counts
-//! only with that word in it. So a hello is said by someone who was at that
-//! address after the worker had named its machine. A knock or a hello that a
-//! machine left behind as it was removed makes nothing, whoever has its address
-//! by the time the host reads it.
+//! only with that word in it. The word goes to the caller's address after the
+//! worker has named its machine, and an address is not given out again while its
+//! machine is there: so only that machine's memory hears the word. A hello that
+//! gives it back was worded by that memory. Said by the machine, or by a copy of
+//! its memory made after it took the word, it is the same hello to the last byte:
+//! the daemon words it without another look at its comeback page, and a copy
+//! drops the answer at its next look (`hello` in `fools-guest`'s `client.rs`). So
+//! it is the named machine's hello, and is placed as that. A knock or a hello that
+//! a machine left behind as it was removed makes nothing, whoever has its address
+//! by the time the host reads it: nobody heard the word it would need.
 
 use crate::committer::Greeting;
 use crate::log::log;
@@ -91,7 +97,9 @@ async fn speak(mut stream: TcpStream, peer: SocketAddr, conn: u64, worker: &Work
     if given != word {
         return refuse(&mut stream, hello.n, Refusal::Protocol("the hello does not give back the word its knock was answered with".into())).await;
     }
-    // A copy of the memory that knocked: it has the word too, and is not the one that heard it.
+    // A memory that found another mark between its knock and its hello is not the one the word was
+    // for, and starts again. This daemon never comes here: it says its hello under the mark it
+    // knocked under, and a copy made in between says that same hello, see the top of this file.
     if hello.mark != knock.mark {
         return refuse(&mut stream, hello.n, Refusal::MarkChanged).await;
     }
