@@ -238,3 +238,16 @@ fn a_knock_of_a_stranger_or_of_another_version_says_so() {
     newer[25..27].copy_from_slice(&(VERSION + 1).to_le_bytes());
     assert_eq!(Ask::decode(newer.into()), Err(WireError::Version(VERSION + 1)));
 }
+
+/// Would catch: a version below this one taken for a knock. A daemon of the version before says
+/// hello where a knock is now, and its version is where a knock has it: it must be told that, not
+/// that its message goes on after its end, and an older knock must not pass for one of this version.
+#[test]
+fn a_knock_of_an_older_version_says_so() {
+    let mut older = payload(Ask { n: 1, mark: 0, body: Question::Knock }.encode().unwrap()).to_vec();
+    older[25..27].copy_from_slice(&(VERSION - 1).to_le_bytes());
+    assert_eq!(Ask::decode(older.clone().into()), Err(WireError::Version(VERSION - 1)));
+    // Its hello as it went on: no session, seen 0, no `was`.
+    older.extend_from_slice(&[0; 10]);
+    assert_eq!(Ask::decode(older.into()), Err(WireError::Version(VERSION - 1)));
+}

@@ -518,6 +518,43 @@ fn the_worker_is_asked_who_calls_before_the_caller_is_given_its_word() {
     assert_eq!((told.who.id.as_str(), told.branch, names(&booted, ROOT_INO)), ("mch_new", MAIN, vec!["booted".to_owned(), "x".into()]));
 }
 
+/// Would catch: a word compared in part. All its 128 bits were made for the connection, and all
+/// must come back.
+#[test]
+fn a_hello_must_give_back_every_bit_of_its_word() {
+    let host = Host::start("every-bit");
+    for bit in [0, 63, 64, 127] {
+        let mut connection = Raw::open(&host, 4);
+        let word = connection.knock(1).unwrap();
+        let said = connection.ask(1, Question::Hello { word: word ^ (1u128 << bit), session: None, seen: 0, was: None }).unwrap().body;
+        assert!(matches!(&said, Err(Refusal::Protocol(_))), "bit {bit}: {said:?}");
+        assert!(connection.closed(), "bit {bit}");
+    }
+}
+
+/// A memory that is carried on while its knock waits for the word leaves that connection as a wait
+/// for any other answer does, within some 20 ms: the word would come to its parent. It knocks anew,
+/// and is not held up for as long as the worker takes to answer the first knock.
+#[test]
+fn a_copy_made_while_a_knock_waits_does_not_wait_for_the_parents_word() {
+    let host = Host::start("in-a-knock");
+    let mark = Arc::new(AtomicU64::new(0));
+    let daemon = client(host.at, 2, LONG, Arc::clone(&mark));
+    host.machines.slow_once(Duration::from_millis(1500));
+    let machines = host.machines.clone();
+    let carried = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        machines.place(address(2), "mch_fork", None);
+        mark.store(1, Ordering::SeqCst);
+    });
+    let begun = Instant::now();
+    let (greeted, tries) = daemon.greet(LONG);
+    let took = begun.elapsed();
+    carried.join().unwrap();
+    assert_eq!(greeted.unwrap().who.id, "mch_fork");
+    assert!(took < Duration::from_millis(1000), "{took:?} after {tries} tries");
+}
+
 #[test]
 fn a_hello_before_the_capture_gives_forks_the_volumes_present() {
     let host = Host::start("idle");

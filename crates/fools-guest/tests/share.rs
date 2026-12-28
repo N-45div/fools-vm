@@ -403,3 +403,131 @@ fn many_writers_share_syncs_and_get_every_version_once() {
     eprintln!("{operations} operations in {batches} batches");
     assert!(batches < operations / 2, "{batches} batches for {operations} operations");
 }
+
+/// The next whole answer on a connection that is not a `Link`.
+fn answer_on(stream: &mut std::net::TcpStream) -> Answer {
+    let mut prefix = [0; 4];
+    stream.read_exact(&mut prefix).unwrap();
+    let mut payload = vec![0; u32::from_le_bytes(prefix) as usize];
+    stream.read_exact(&mut payload).unwrap();
+    Answer::decode(fools_store::Bytes::from(payload)).unwrap()
+}
+
+/// A daemon of protocol 3 says hello first: the magic and its version, as a knock begins, then its
+/// session, `seen` and `was`. It must be told its version at once, without a number, which it takes
+/// for the answer; and the connection is closed.
+#[test]
+fn a_daemon_of_protocol_3_is_told_at_once_that_the_host_speaks_another() {
+    let host = Host::start("older-daemon");
+    let mut hello = Vec::new();
+    hello.extend_from_slice(&1u64.to_le_bytes());
+    hello.extend_from_slice(&0u64.to_le_bytes());
+    hello.push(0);
+    hello.extend_from_slice(b"FOOLSVOL");
+    hello.extend_from_slice(&3u16.to_le_bytes());
+    // No session, seen 0, no was.
+    hello.extend_from_slice(&[0; 10]);
+    let mut stream = std::net::TcpStream::connect(host.at).unwrap();
+    stream.write_all(&[&(hello.len() as u32).to_le_bytes()[..], &hello].concat()).unwrap();
+    let said = answer_on(&mut stream);
+    assert!(matches!(&said, Answer { n: 0, body: Err(Refusal::Protocol(why)), .. } if why.contains("version 3")), "{said:?}");
+    assert_eq!(stream.read(&mut [0]).unwrap_or(0), 0, "closed");
+}
+
+/// A host of protocol 3 reads a knock as a hello of another version and refuses it without a number,
+/// as every host has since the first. The daemon takes that for the answer: its programs get `EIO` at
+/// once, not when its patience is over, and the status says why.
+#[test]
+fn a_daemon_refused_at_its_knock_by_a_host_of_another_version_gives_up_at_once() {
+    let older = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = older.local_addr().unwrap();
+    let knocks = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&knocks);
+    std::thread::spawn(move || {
+        for stream in older.incoming() {
+            let mut stream = stream.unwrap();
+            let mut prefix = [0; 4];
+            if stream.read_exact(&mut prefix).is_err() {
+                continue;
+            }
+            let mut payload = vec![0; u32::from_le_bytes(prefix) as usize];
+            if stream.read_exact(&mut payload).is_err() {
+                continue;
+            }
+            counted.fetch_add(1, Ordering::SeqCst);
+            let why = Refusal::Protocol("the caller speaks version 4, this is version 3".into());
+            let _ = stream.write_all(&Answer { n: 0, seq: 0, body: Err(why) }.encode().unwrap());
+        }
+    });
+    let daemon = client(at, 2, LONG, Arc::default());
+    let begun = Instant::now();
+    let fault = daemon.getattr(ROOT_INO).unwrap_err();
+    let took = begun.elapsed();
+    assert!(matches!(&fault, Fault::Refused(Refusal::Protocol(why)) if why.contains("version")) && fault.errno() == libc::EIO, "{fault:?}");
+    assert!(took < LONG / 4, "{took:?}");
+    assert_eq!(knocks.load(Ordering::SeqCst), 1, "it knocked once");
+    assert!(matches!(daemon.greeted(), Some(Err(Refusal::Protocol(_)))), "the status shows {:?}", daemon.greeted());
+    let (greeted, tries) = daemon.greet(Duration::from_secs(2));
+    assert!(matches!(greeted, Err(Fault::Refused(Refusal::Protocol(_)))) && tries == 1, "{greeted:?} after {tries} tries");
+}
+
+/// The worker may be slow. The host waits for it less than a daemon waits for one answer (5 s), and
+/// refuses the knock so that the daemon asks again; the next knock is let in.
+#[test]
+fn a_knock_the_worker_is_slow_to_place_is_refused_in_time_and_asked_again() {
+    let host = Host::start("slow-worker");
+    host.machines.slow_once(Duration::from_secs(3));
+    let begun = Instant::now();
+    let said = Raw::open(&host, 2).knock(0);
+    let took = begun.elapsed();
+    assert!(matches!(said, Err(Refusal::Unplaced(_))), "{said:?} after {took:?}");
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    host.machines.slow_once(Duration::from_secs(3));
+    host.client(2).create(ROOT_INO, b"x", 0o644).unwrap();
+}
+
+/// A word is 128 random bits, so that nobody who did not hear it can give it back: no bit is the
+/// same in every word.
+#[test]
+fn every_bit_of_a_word_is_drawn() {
+    let host = Host::start("words");
+    let (mut any, mut every) = (0u128, u128::MAX);
+    for _ in 0..64 {
+        let word = Raw::open(&host, 2).knock(0).unwrap();
+        (any, every) = (any | word, every & word);
+    }
+    assert_eq!((any, every), (u128::MAX, 0), "{any:032x} {every:032x}");
+}
+
+/// A hello that cannot be read is refused as a knock that cannot be read is: without a number, which
+/// the daemon takes for the answer, and the connection is closed.
+#[test]
+fn a_hello_that_cannot_be_read_is_refused_without_a_number() {
+    let host = Host::start("unreadable-hello");
+    let knock = fools_proto::wire::Ask { n: 1, mark: 0, body: Question::Knock };
+    let mut stream = play::left_behind(&host, 2, &[knock]);
+    let Answer { n: 1, body: Ok(Reply::Word(word)), .. } = answer_on(&mut stream) else { panic!("the knock was not answered") };
+    let hello = fools_proto::wire::Ask { n: 2, mark: 0, body: Question::Hello { word, session: None, seen: 0, was: None } };
+    // One byte more than a hello has.
+    let mut frame = hello.encode().unwrap();
+    frame.push(0);
+    let length = (frame.len() - 4) as u32;
+    frame[..4].copy_from_slice(&length.to_le_bytes());
+    stream.write_all(&frame).unwrap();
+    let said = answer_on(&mut stream);
+    assert!(matches!(said, Answer { n: 0, body: Err(Refusal::Protocol(_)), .. }), "{said:?}");
+    assert_eq!(stream.read(&mut [0]).unwrap_or(0), 0, "closed");
+}
+
+/// Would catch: a question after a knock that is no hello refused as something the daemon may ask
+/// again. Only a hello may come second; anything else is said by a daemon of another mind.
+#[test]
+fn a_question_after_a_knock_that_is_no_hello_is_refused_for_good() {
+    let host = Host::start("no-hello");
+    let mut connection = Raw::open(&host, 2);
+    connection.knock(0).unwrap();
+    let said = connection.commit(0, 1, create("x"));
+    assert!(matches!(&said, Err(Refusal::Protocol(_))), "{said:?}");
+    assert!(connection.closed());
+    assert_eq!(host.history().len(), 0);
+}
