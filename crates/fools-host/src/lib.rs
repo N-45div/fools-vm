@@ -6,8 +6,8 @@
 //! * [`committer`]: the one thread that writes to it, and decides which
 //!   connection may.
 //! * [`server`]: speaks the protocol of `fools_proto::wire` with machines.
-//! * [`check`]: reads a copy of the volume's log again and says whether it is what
-//!   the service promises; `fools-host check LOG`.
+//! * [`check`]: reads a copy of the volume's log again and checks what the store
+//!   promises and one promise of the service; `fools-host check LOG`.
 //!
 //! `docs/service.md` says what machines can count on.
 

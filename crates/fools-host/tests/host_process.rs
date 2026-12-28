@@ -151,32 +151,29 @@ fn it_refuses_to_start_without_what_a_worker_gives() {
 fn it_recounts_a_copy_of_a_log_and_says_whether_it_is_sound() {
     use fools_store::{LogStore, OpId, Request, Store};
     let dir = Scratch::new("check");
-    let log = dir.0.join("copy.log");
+    // How it ended, and what it said on stdout and on stderr.
     let check = |path: &std::path::Path| {
         let done = Command::new(env!("CARGO_BIN_EXE_fools-host")).arg("check").arg(path).output().unwrap();
-        (done.status.code(), String::from_utf8_lossy(&done.stdout).into_owned())
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (done.status.code(), text(&done.stdout), text(&done.stderr))
     };
+    let send = |store: &mut LogStore, branch, session, counter, name: &str| {
+        let op = Op::Create { parent: ROOT_INO, name: name.to_owned().into(), mode: 0o644 };
+        store.commit(Request { branch, id: OpId { session, counter }, time_ns: 0, op }).unwrap().seq
+    };
+    let log = dir.0.join("copy.log");
     {
         let mut store = LogStore::open(&log).unwrap();
-        let mut send = |branch, session, counter, name: &str| {
-            let op = Op::Create { parent: ROOT_INO, name: name.to_owned().into(), mode: 0o644 };
-            store.commit(Request { branch, id: OpId { session, counter }, time_ns: 0, op }).unwrap().seq
-        };
-        let cut = send(BranchId::MAIN, 7, 1, "before");
+        let cut = send(&mut store, BranchId::MAIN, 7, 1, "before");
         // Under way at the capture: done by the parent, and by the fork on its own branch.
-        send(BranchId::MAIN, 7, 2, "under way");
-        send(BranchId::MAIN, 7, 3, "the parent's");
-        drop(send);
+        send(&mut store, BranchId::MAIN, 7, 2, "under way");
+        send(&mut store, BranchId::MAIN, 7, 3, "the parent's");
         let fork = store.branch(BranchId::MAIN, cut, "mch_fork").unwrap();
-        let mut send = |session, counter, name: &str| {
-            let op = Op::Create { parent: ROOT_INO, name: name.to_owned().into(), mode: 0o644 };
-            store.commit(Request { branch: fork, id: OpId { session, counter }, time_ns: 0, op }).unwrap();
-        };
-        send(7, 2, "under way");
+        send(&mut store, fork, 7, 2, "under way");
         // What the fork begins itself, it begins in a session of its own.
-        send(8, 1, "the fork's");
+        send(&mut store, fork, 8, 1, "the fork's");
     }
-    let (code, said) = check(&log);
+    let (code, said, _) = check(&log);
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("branch 0 (main): tip 3, 3 of its own, 1 sessions"), "{said}");
     let fork = "branch 1 \"mch_fork\" from branch 0 at version 1: tip 3, 2 of its own, 2 sessions; \
@@ -184,15 +181,42 @@ fn it_recounts_a_copy_of_a_log_and_says_whether_it_is_sound() {
     assert!(said.contains(fork), "{said}");
     assert!(said.contains("sound: 2 branches, 5 commits"), "{said}");
 
-    // A log that is not one, and one that is not there: no verdict, and nothing made.
-    std::fs::write(dir.0.join("other"), b"not a log at all").unwrap();
-    assert_eq!(check(&dir.0.join("other")).0, Some(1));
-    assert_eq!(check(&dir.0.join("missing")).0, Some(1));
-    assert!(!dir.0.join("missing").exists());
-    // An empty file: no verdict, and the store does not write a header into it.
-    let empty = dir.0.join("empty");
-    std::fs::write(&empty, b"").unwrap();
-    let (code, said) = check(&empty);
+    // Two memories that used the same numbers, each for operations of its own: ten faults on the
+    // fork's branch, of which eight are told and the rest counted.
+    let collided = dir.0.join("collided.log");
+    {
+        let mut store = LogStore::open(&collided).unwrap();
+        let cut = send(&mut store, BranchId::MAIN, 7, 1, "before");
+        let fork = store.branch(BranchId::MAIN, cut, "mch_fork").unwrap();
+        for counter in 2..12 {
+            send(&mut store, BranchId::MAIN, 7, counter, &format!("the parent's {counter}"));
+            send(&mut store, fork, 7, counter, &format!("the fork's {counter}"));
+        }
+    }
+    let (code, said, _) = check(&collided);
     assert_eq!(code, Some(1), "{said}");
-    assert_eq!(std::fs::metadata(&empty).unwrap().len(), 0);
+    let fault = format!("\nFAULT branch 1 \"mch_fork\": operation 2 of session {:032x} is at version 2 here and at version 2 on branch 0", 7);
+    assert!(said.contains(&fault), "{said}");
+    assert_eq!(said.matches("\nFAULT ").count(), 8, "{said}");
+    assert!(said.contains("\nand 2 faults more, not told"), "{said}");
+    assert!(said.ends_with("\nNOT SOUND: 10 faults\n"), "{said}");
+
+    // What is not a whole log is refused, with nothing on stdout, and left as it is.
+    for (name, bytes, why) in [
+        ("empty", &b""[..], "is not a whole log: it has 0 bytes"),
+        ("five", &b"FOOLS"[..], "is not a whole log: it has 5 bytes"),
+        ("other", &b"not a log at all"[..], "not a fools-store log"),
+    ] {
+        let path = dir.0.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let (code, said, refused) = check(&path);
+        assert_eq!((code, said.as_str()), (Some(1), ""), "{name}: {refused}");
+        assert!(refused.contains(why), "{name}: {refused}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
+    }
+    // A log that is not there is not made.
+    let (code, said, refused) = check(&dir.0.join("missing"));
+    assert_eq!((code, said.as_str()), (Some(1), ""), "{refused}");
+    assert!(refused.contains("there is no log at"), "{refused}");
+    assert!(!dir.0.join("missing").exists());
 }

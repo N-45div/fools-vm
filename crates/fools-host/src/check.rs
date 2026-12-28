@@ -1,6 +1,6 @@
 //! An offline recount: `fools-host check LOG` reads a copy of a volume's log
 //! through the store alone, without the committer or the wire, and says whether
-//! it holds what the store and the service promise.
+//! it holds what the store promises and one promise of the service.
 //!
 //! That the copy opens shows that it replays. At open the store does every record
 //! again, checks that it has the outcome the log says it had, and refuses a log in
@@ -19,26 +19,35 @@
 //! The tests show that it finds each of these in a store that tells its records
 //! other than they are.
 //!
-//! Beyond the store it checks one promise of the service. An operation id on both
-//! sides of a cut, in a fork's own part and on its parent's branch above the cut,
-//! is one operation: the same kind, the same file, the same bytes. Where a write
-//! lands and the times of a setattr may differ, because the host fills those in.
-//! Two operations under one id there mean that two memories used one number. The
-//! store cannot see that, because it looks for an id only in one branch's history.
+//! Beyond the store it checks one promise of the service: in the whole volume, one
+//! operation id is one operation. The host hands out a session for one run of one
+//! memory, after a start from a point the daemon asks for a new one before it
+//! begins anything new, and an operation that was sent keeps the session it was
+//! sent in. So in a log the service wrote, an id that stands in the own part of
+//! more than one branch is an operation that was under way at a capture and was
+//! sent again: everywhere the same kind, the same file, the same bytes. Where a
+//! write lands and the times of a setattr may differ, because the host fills those
+//! in. The own part of the main branch is all of it; that of a fork is what it has
+//! above its cut. Two operations under one id mean that two memories used one
+//! number. The store cannot see that, because it looks for an id only in one
+//! branch's history. For each id the recount keeps where it was first seen and a
+//! print of what it did there, not the operation, whose bytes may be many. What is
+//! on the branch that holds the volume's name is a fault already and no machine's,
+//! so it is left out.
 //!
 //! It also counts, for each fork, its own records in sessions from before the cut,
-//! and how many of those are on its parent's side too. The host hands out a
-//! session for one run of one memory, and after a start from a point the daemon
-//! asks for a new one before it begins anything new. So in a log the service
-//! wrote, these are the operations that were under way at the capture: sent
-//! before it, not yet answered, and sent again by the fork. There are few. The log
-//! alone cannot tell that they were under way, so the recount only counts them.
+//! and how many of those are on its parent's side too. For the same reasons, in a
+//! log the service wrote these are the operations that were under way at the
+//! capture: sent before it, not yet answered, and sent again by the fork. There are
+//! few. The log alone cannot tell that they were under way, so the recount only
+//! counts them.
 
 use crate::volume::named;
 use anyhow::Context;
 use fools_store::{BranchId, BranchInfo, Error, LogStore, Op, OpId, Result, Seq, Store, Version};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::Path;
 
@@ -113,14 +122,19 @@ impl Faults<'_> {
     }
 }
 
-/// A record of a fork's own part, kept to compare it with its parent's side of the cut.
+/// A record of a fork's own part, kept to count it.
 struct Own {
-    seq: Seq,
-    op: Op,
     /// Its session has a record at or below the cut.
     old: bool,
     /// Its id is on the parent's branch above the cut too.
     both: bool,
+}
+
+/// Where an operation id was first seen in the own part of a branch, and the print of what it did there.
+struct First {
+    branch: BranchId,
+    seq: Seq,
+    print: u128,
 }
 
 fn called(info: &BranchInfo) -> String {
@@ -130,14 +144,44 @@ fn called(info: &BranchInfo) -> String {
     }
 }
 
-/// Whether two records are one operation, sent twice. What the host fills in as
-/// it commits may differ: where an append lands, and a time that was "now".
-pub fn alike(one: &Op, other: &Op) -> bool {
-    match (one, other) {
-        (Op::Write { ino, data, .. }, Op::Write { ino: other_ino, data: other_data, .. }) => ino == other_ino && data == other_data,
-        (Op::SetAttr { ino, mode, .. }, Op::SetAttr { ino: other_ino, mode: other_mode, .. }) => ino == other_ino && mode == other_mode,
-        _ => one == other,
+/// An operation without what the host fills in as it commits it: where an append
+/// lands, and a time that was "now".
+fn plain(op: &Op) -> Op {
+    match op {
+        Op::Write { ino, data, .. } => Op::Write { ino: *ino, offset: 0, data: data.clone() },
+        Op::SetAttr { ino, mode, .. } => Op::SetAttr { ino: *ino, mode: *mode, atime_ns: None, mtime_ns: None },
+        other => other.clone(),
     }
+}
+
+/// Whether two records are one operation, sent twice. What the host fills in as
+/// it commits may differ.
+pub fn alike(one: &Op, other: &Op) -> bool {
+    plain(one) == plain(other)
+}
+
+/// What [`alike`] compares of an operation, in sixteen bytes: kept for every
+/// operation id of a volume in place of the operation, whose bytes may be many.
+/// Two operations that are not alike have one print only by a chance too small to count.
+fn print(op: &Op) -> u128 {
+    let op = plain(op);
+    let half = |seed: u8| {
+        let mut hasher = DefaultHasher::new();
+        seed.hash(&mut hasher);
+        match &op {
+            Op::Create { parent, name, mode } => (0u8, parent, name, mode).hash(&mut hasher),
+            Op::Mkdir { parent, name, mode } => (1u8, parent, name, mode).hash(&mut hasher),
+            Op::Write { ino, offset, data } => (2u8, ino, offset, data).hash(&mut hasher),
+            Op::Truncate { ino, size } => (3u8, ino, size).hash(&mut hasher),
+            Op::Unlink { parent, name } => (4u8, parent, name).hash(&mut hasher),
+            Op::Rmdir { parent, name } => (5u8, parent, name).hash(&mut hasher),
+            Op::Rename { parent, name, new_parent, new_name } => (6u8, parent, name, new_parent, new_name).hash(&mut hasher),
+            Op::SetAttr { ino, mode, atime_ns, mtime_ns } => (7u8, ino, mode, atime_ns, mtime_ns).hash(&mut hasher),
+            Op::Noop => 8u8.hash(&mut hasher),
+        }
+        hasher.finish()
+    };
+    (u128::from(half(0)) << 64) | u128::from(half(1))
 }
 
 /// Reads every record of every branch. An error is the store's, on a read.
@@ -145,6 +189,8 @@ pub fn check(store: &impl Store) -> Result<Report> {
     let mut report = Report::default();
     let branches = store.branches();
     let mut keys: HashMap<&str, BranchId> = HashMap::new();
+    // Every operation id in the own part of a branch read so far, where it was first seen.
+    let mut ids: HashMap<OpId, First> = HashMap::new();
     for (at, info) in branches.iter().enumerate() {
         let mut faults = Faults { of: called(info), told: 0, all: &mut report.faults, untold: &mut report.untold };
         if info.id.0 != at as u64 {
@@ -159,10 +205,11 @@ pub fn check(store: &impl Store) -> Result<Report> {
             }
             (key, parent) => faults.add(format!("it has the key {key:?} and the parent {parent:?}: only the main branch has neither")),
         }
-        let (line, counted) = branch(store, info, &mut faults)?;
+        let name = named(info.key.as_deref());
+        let (line, counted) = branch(store, info, name.is_none().then_some(&mut ids), &mut faults)?;
         report.commits += counted.own;
         // The branch that holds the volume's name is no machine's, and no fork.
-        if let Some(name) = named(info.key.as_deref()) {
+        if let Some(name) = name {
             if info.parent != Some(Version { branch: BranchId::MAIN, seq: 0 }) || info.tip != 0 {
                 faults.add("it holds the volume's name, and is not an empty branch cut from the main one at its beginning".into());
             }
@@ -184,6 +231,11 @@ pub fn check(store: &impl Store) -> Result<Report> {
 /// sound. For a copy of a log: one that is being served is locked, and opening a
 /// log cuts a torn end off it.
 pub fn run(path: &Path) -> anyhow::Result<bool> {
+    recount(path, |line| println!("{line}"))
+}
+
+/// What [`run`] does, with each line it says given to `say`.
+fn recount(path: &Path, mut say: impl FnMut(String)) -> anyhow::Result<bool> {
     anyhow::ensure!(path.is_file(), "there is no log at {}", path.display());
     // The store takes a file without a whole header for a log whose making was cut
     // short: it writes the header into it, and then finds an empty log. A copy like
@@ -206,13 +258,13 @@ pub fn run(path: &Path) -> anyhow::Result<bool> {
         opened => opened.map_err(|error| anyhow::anyhow!("cannot open {}: {error}", path.display()))?,
     };
     let found = store.recovery();
-    println!(
+    say(format!(
         "{} replays: {} commits, {} branches made, {} bytes of a torn end cut off",
         path.display(),
         found.commits,
         found.branches,
         found.truncated_bytes
-    );
+    ));
     let mut report = check(&store).map_err(|error| anyhow::anyhow!("cannot read {}: {error}", path.display()))?;
     // Two counts that were made apart: by the replay of the file, and by this reading.
     if report.commits != found.commits {
@@ -222,32 +274,34 @@ pub fn run(path: &Path) -> anyhow::Result<bool> {
         report.faults.push(format!("there are {} branches, and the log made {}", report.branches.len(), found.branches));
     }
     match report.volume {
-        Some(name) => println!("volume {name:032x}"),
-        None => println!("the volume has no name: its log is from before volumes had one"),
+        Some(name) => say(format!("volume {name:032x}")),
+        None => say("the volume has no name: its log is from before volumes had one".into()),
     }
     for line in &report.branches {
-        println!("{line}");
+        say(line.clone());
     }
     for fault in &report.faults {
-        println!("FAULT {fault}");
+        say(format!("FAULT {fault}"));
     }
     if report.untold > 0 {
-        println!("and {} faults more, not told: at most {MOST} are told of one branch", report.untold);
+        say(format!("and {} faults more, not told: at most {MOST} are told of one branch", report.untold));
     }
     match report.found() {
-        0 => println!(
+        0 => say(format!(
             "sound: {} branches, {} commits: the copy replays, the recount agrees with the store, \
-             and no operation id stands for two operations across a cut",
+             and no operation id stands for two operations anywhere in the volume",
             report.branches.len(),
             report.commits
-        ),
-        faults => println!("NOT SOUND: {faults} faults"),
+        )),
+        faults => say(format!("NOT SOUND: {faults} faults")),
     }
     Ok(report.sound())
 }
 
-/// One branch: its line, and what it has of its own.
-fn branch(store: &impl Store, info: &BranchInfo, faults: &mut Faults) -> Result<(String, Counted)> {
+/// One branch: its line, and what it has of its own. `ids` holds where each operation id was
+/// first seen in the own part of a branch read before; this one's own part is compared with
+/// it and added to it, unless it is `None`.
+fn branch(store: &impl Store, info: &BranchInfo, mut ids: Option<&mut HashMap<OpId, First>>, faults: &mut Faults) -> Result<(String, Counted)> {
     // The cut, and the parent's tip if the parent is a branch made before this one.
     let (cut, parent) = match info.parent {
         None => (0, None),
@@ -270,7 +324,7 @@ fn branch(store: &impl Store, info: &BranchInfo, faults: &mut Faults) -> Result<
     let mut versions: HashMap<OpId, Seq> = HashMap::new();
     // The sessions with a record at or below the cut, and those of the branch's own part.
     let (mut before, mut sessions): (HashSet<u128>, HashSet<u128>) = Default::default();
-    // A fork's own part. The main branch has no other side to compare with.
+    // A fork's own part, to count.
     let mut own: HashMap<OpId, Own> = HashMap::new();
     let mut after = 0;
     'pages: while after < info.tip {
@@ -279,7 +333,8 @@ fn branch(store: &impl Store, info: &BranchInfo, faults: &mut Faults) -> Result<
             faults.add(format!("its history ends at version {after}, and its tip is {}", info.tip));
             break;
         }
-        if let Some((from, tip)) = parent.filter(|_| after < cut) {
+        // Only as far as the parent has: a parent asked for what is above its tip refuses.
+        if let Some((from, tip)) = parent.filter(|&(_, tip)| after < cut.min(tip)) {
             let shared = (cut.min(tip).saturating_sub(after) as usize).min(page.len());
             let theirs = store.tail(from, after, shared)?;
             if let Some(at) = (0..shared).find(|&at| theirs.get(at) != Some(&page[at])) {
@@ -292,18 +347,34 @@ fn branch(store: &impl Store, info: &BranchInfo, faults: &mut Faults) -> Result<
                 break 'pages;
             }
             after = record.seq;
+            // An id that is twice in this history is told of as that, and not again below.
+            let mut once = true;
             if let Some(first) = versions.insert(record.id, record.seq) {
                 let OpId { session, counter } = record.id;
                 faults.add(format!("operation {counter} of session {session:032x} is at version {first} and again at {}", record.seq));
+                once = false;
             }
             // Every record at or below the cut comes before the first one above it.
             if record.seq <= cut {
                 before.insert(record.id.session);
             } else {
                 sessions.insert(record.id.session);
+                // One id, one operation, in the own parts of all the branches.
+                if let Some(ids) = ids.as_deref_mut().filter(|_| once) {
+                    let mine = print(&record.op);
+                    let first = ids.entry(record.id).or_insert(First { branch: info.id, seq: record.seq, print: mine });
+                    if first.print != mine {
+                        let OpId { session, counter } = record.id;
+                        faults.add(format!(
+                            "operation {counter} of session {session:032x} is at version {} here and at version {} on branch {}, \
+                             as two operations: two memories used one number",
+                            record.seq, first.seq, first.branch.0
+                        ));
+                    }
+                }
                 if info.parent.is_some() {
                     let old = before.contains(&record.id.session);
-                    own.insert(record.id, Own { seq: record.seq, op: record.op, old, both: false });
+                    own.insert(record.id, Own { old, both: false });
                 }
             }
         }
@@ -317,15 +388,8 @@ fn branch(store: &impl Store, info: &BranchInfo, faults: &mut Faults) -> Result<
             let Some(last) = page.last() else { break };
             after = last.seq.max(after + 1);
             for record in &page {
-                let Some(mine) = own.get_mut(&record.id) else { continue };
-                mine.both = true;
-                if !alike(&mine.op, &record.op) {
-                    let OpId { session, counter } = record.id;
-                    faults.add(format!(
-                        "operation {counter} of session {session:032x} is at version {} here and at {} on its parent's branch, \
-                         as two operations: two memories used one number",
-                        mine.seq, record.seq
-                    ));
+                if let Some(mine) = own.get_mut(&record.id) {
+                    mine.both = true;
                 }
             }
         }
@@ -452,8 +516,9 @@ mod tests {
         // A volume from before names had none, and is sound without.
         assert_eq!(check(&forked()).unwrap().volume, None);
 
-        // Nobody is on that branch. Something committed there, or a second name, is a fault.
-        send_in(&mut store, held, 9, 2, create("on the name's branch"));
+        // Nobody is on that branch. Something committed there, or a second name, is a fault. It is
+        // no machine's, so its number, which the fork used for another operation, is no fault more.
+        send_in(&mut store, held, 9, 1, create("on the name's branch"));
         store.branch(BranchId::MAIN, 1, &format!("volume:{:032x}", name + 1)).unwrap();
         let said = check(&store).unwrap().faults;
         assert_eq!(said.len(), 3, "{said:?}");
@@ -620,12 +685,112 @@ mod tests {
         let report = check(&ticked(4, "tock")).unwrap();
         assert!(!report.sound());
         let expected = format!(
-            "branch 1 \"mch_fork\": operation 4 of session {:032x} is at version 4 here and at 4 on its parent's branch, \
+            "branch 1 \"mch_fork\": operation 4 of session {:032x} is at version 4 here and at version 4 on branch 0, \
              as two operations: two memories used one number",
             7
         );
         assert_eq!(report.faults, [expected]);
         assert_eq!(report.forks, [Counted { branch: FORK, own: 3, carried: 3, both: 3 }]);
+    }
+
+    /// Would catch: an id compared only with the parent's side of the cut, so that two forks of
+    /// one point that used one number for two operations pass; or the two versions told swapped.
+    #[test]
+    fn two_forks_of_one_point_that_used_one_number_for_two_operations_are_found() {
+        let mut store = MemStore::new();
+        let cut = send(&mut store, BranchId::MAIN, 1, create("before"));
+        let one = store.branch(BranchId::MAIN, cut, "mch_one").unwrap();
+        let two = store.branch(BranchId::MAIN, cut, "mch_two").unwrap();
+        send_in(&mut store, one, 8, 1, create("the first one's"));
+        send_in(&mut store, two, 9, 1, create("the second one's own"));
+        send_in(&mut store, two, 8, 1, create("the second one's"));
+        let report = check(&store).unwrap();
+        let expected = format!(
+            "branch 2 \"mch_two\": operation 1 of session {:032x} is at version 3 here and at version 2 on branch 1, \
+             as two operations: two memories used one number",
+            8
+        );
+        assert_eq!(report.faults, [expected]);
+    }
+
+    /// Would catch: an id compared only with the parent's side of the cut. The grandchild is cut
+    /// in what its parent has from the main branch, and uses a number that the main branch used
+    /// above its parent's cut, where its parent has nothing of the main branch.
+    #[test]
+    fn a_fork_of_a_fork_that_used_a_number_of_the_main_branch_for_another_operation_is_found() {
+        let mut store = MemStore::new();
+        let cut = send(&mut store, BranchId::MAIN, 1, create("before"));
+        let middle = store.branch(BranchId::MAIN, cut, "mch_middle").unwrap();
+        send(&mut store, BranchId::MAIN, 2, create("the main branch's"));
+        send_in(&mut store, middle, 8, 1, create("the middle's"));
+        let grandchild = store.branch(middle, cut, "mch_grandchild").unwrap();
+        send_in(&mut store, grandchild, 9, 1, create("the grandchild's own"));
+        send(&mut store, grandchild, 2, create("the grandchild's"));
+        let report = check(&store).unwrap();
+        let expected = format!(
+            "branch 2 \"mch_grandchild\": operation 2 of session {:032x} is at version 3 here and at version 2 on branch 0, \
+             as two operations: two memories used one number",
+            7
+        );
+        assert_eq!(report.faults, [expected]);
+        // The counts are of the parent's side alone: the number is in an old session, and its parent never used it.
+        assert_eq!(report.forks[1], Counted { branch: grandchild, own: 2, carried: 1, both: 0 });
+    }
+
+    /// Would catch: the print taken of an operation as it stands, so that an append that lands
+    /// elsewhere when it is sent again is taken for another operation. The parent stopped at the
+    /// capture with two appends under way, and each of its forks sent them again in another order.
+    #[test]
+    fn an_append_that_lands_elsewhere_on_two_branches_is_one_operation() {
+        let mut store = MemStore::new();
+        send(&mut store, BranchId::MAIN, 1, create("lines"));
+        let cut = send(&mut store, BranchId::MAIN, 2, append("1\n", 0));
+        let one = store.branch(BranchId::MAIN, cut, "mch_one").unwrap();
+        let two = store.branch(BranchId::MAIN, cut, "mch_two").unwrap();
+        send(&mut store, one, 3, append("a\n", 2));
+        send(&mut store, one, 4, append("b\n", 4));
+        send(&mut store, two, 4, append("b\n", 2));
+        send(&mut store, two, 3, append("a\n", 4));
+        let report = check(&store).unwrap();
+        assert!(report.sound(), "{:?}", report.faults);
+        let counted = |branch| Counted { branch, own: 2, carried: 2, both: 0 };
+        assert_eq!(report.forks, [counted(one), counted(two)]);
+    }
+
+    /// Would catch: the parent's side of the cut read for one page only, so that what a fork does
+    /// again of what its parent did far above the cut is not counted as on both sides.
+    #[test]
+    fn the_parents_side_is_read_beyond_its_first_page() {
+        let mut store = MemStore::new();
+        let cut = send(&mut store, BranchId::MAIN, 1, create("before"));
+        store.branch(BranchId::MAIN, cut, "mch_fork").unwrap();
+        // In a session that has nothing at or below the cut: on both sides, or not carried at all.
+        for counter in 1..=PAGE as u64 + 5 {
+            send_in(&mut store, BranchId::MAIN, 8, counter, create(&counter.to_string()));
+        }
+        let late = PAGE as u64 + 3;
+        send_in(&mut store, FORK, 8, late, create(&late.to_string()));
+        let report = check(&store).unwrap();
+        assert!(report.sound(), "{:?}", report.faults);
+        assert_eq!(report.forks, [Counted { branch: FORK, own: 1, carried: 1, both: 1 }]);
+    }
+
+    /// Would catch: a fork told as cut more than a page above its parent's tip, whose second page
+    /// asks the parent for versions above its tip: the store refuses, and the recount ends in an
+    /// error instead of telling the fault it found.
+    #[test]
+    fn a_cut_more_than_a_page_above_its_parents_tip_is_told_and_the_recount_goes_on() {
+        let mut store = MemStore::new();
+        let cut = send(&mut store, BranchId::MAIN, 1, create("before"));
+        store.branch(BranchId::MAIN, cut, "mch_fork").unwrap();
+        for counter in 1..=2 * PAGE as u64 {
+            send_in(&mut store, FORK, 9, counter, create(&counter.to_string()));
+        }
+        let told = PAGE as u64 + 10;
+        let lie = move |branches: &mut Vec<BranchInfo>| branches[1].parent = Some(Version { branch: BranchId::MAIN, seq: told });
+        let report = check(&Lying(store, |_, records| records, lie)).unwrap();
+        assert_eq!(report.faults, [format!("branch 1 \"mch_fork\": it was cut at version {told}, and its parent's tip is 1")]);
+        assert_eq!(report.forks, [Counted { branch: FORK, own: 2 * PAGE as u64 + 1 - told, carried: PAGE as u64 - 9, both: 0 }]);
     }
 
     /// Would catch: a session counted as old because it is anywhere in the history, not at or below the cut.
@@ -747,6 +912,36 @@ mod tests {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
+    /// Would catch: a log that is not sound said to be, or the faults that are not told left out
+    /// of what is said, from the count or from the lines.
+    #[test]
+    fn a_log_with_two_operations_under_one_id_is_not_sound() {
+        let many = MOST as u64 + 2;
+        let path = on_disk("collided", |store| {
+            let request = |branch, counter, op| Request { branch, id: OpId { session: 7, counter }, time_ns: 0, op };
+            let cut = store.commit(request(BranchId::MAIN, 1, create("before"))).unwrap().seq;
+            let fork = store.branch(BranchId::MAIN, cut, "mch_fork").unwrap();
+            // Two memories that used the same numbers, each for operations of its own.
+            for counter in 2..2 + many {
+                store.commit(request(BranchId::MAIN, counter, create(&format!("parent {counter}")))).unwrap();
+                store.commit(request(fork, counter, create(&format!("fork {counter}")))).unwrap();
+            }
+        });
+        assert!(!run(&path).unwrap());
+        let mut said = Vec::new();
+        assert!(!recount(&path, |line| said.push(line)).unwrap());
+        let fault = format!(
+            "FAULT branch 1 \"mch_fork\": operation 2 of session {:032x} is at version 2 here and at version 2 on branch 0, \
+             as two operations: two memories used one number",
+            7
+        );
+        assert!(said.contains(&fault), "{said:#?}");
+        assert_eq!(said.iter().filter(|line| line.starts_with("FAULT ")).count(), MOST, "{said:#?}");
+        assert!(said.contains(&format!("and 2 faults more, not told: at most {MOST} are told of one branch")), "{said:#?}");
+        assert_eq!(said.last(), Some(&format!("NOT SOUND: {many} faults")), "{said:#?}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn a_log_that_is_served_or_is_not_there_is_not_read() {
         let path = on_disk("served", |_| {});
@@ -775,13 +970,27 @@ mod tests {
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
+    /// Would catch: the print of an operation that keeps what the host fills in, or that leaves
+    /// out something that `alike` compares.
     #[test]
     fn what_the_host_fills_in_does_not_make_two_operations_of_one() {
-        assert!(alike(&append("x", 0), &append("x", 9)));
-        assert!(!alike(&append("x", 0), &append("y", 0)));
         let set = |mode, atime_ns| Op::SetAttr { ino: 2, mode, atime_ns, mtime_ns: None };
-        assert!(alike(&set(Some(0o600), Some(1)), &set(Some(0o600), Some(2))));
-        assert!(!alike(&set(Some(0o600), None), &set(Some(0o644), None)));
-        assert!(!alike(&create("a"), &create("b")));
+        let one = [(append("x", 0), append("x", 9)), (set(Some(0o600), Some(1)), set(Some(0o600), Some(2)))];
+        for (op, other) in one {
+            assert!(alike(&op, &other), "{op:?} {other:?}");
+            assert_eq!(print(&op), print(&other), "{op:?} {other:?}");
+        }
+        let mkdir = Op::Mkdir { parent: ROOT_INO, name: "a".into(), mode: 0o644 };
+        let two = [
+            (append("x", 0), append("y", 0)),
+            (append("x", 0), Op::Write { ino: 3, offset: 0, data: "x".into() }),
+            (set(Some(0o600), None), set(Some(0o644), None)),
+            (create("a"), create("b")),
+            (create("a"), mkdir),
+        ];
+        for (op, other) in two {
+            assert!(!alike(&op, &other), "{op:?} {other:?}");
+            assert_ne!(print(&op), print(&other), "{op:?} {other:?}");
+        }
     }
 }
