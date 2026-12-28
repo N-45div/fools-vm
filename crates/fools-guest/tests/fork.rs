@@ -605,6 +605,122 @@ fn a_copy_that_gives_back_its_parents_word_says_its_parents_hello_and_keeps_noth
     assert!(hit > 0, "in six runs the capture never fell between the word and the hello");
 }
 
+/// The same capture, and every word of the hello the copy says held to what the memory had: the word
+/// of its knock, under the knock's mark, with its session, `seen` and `was`. The test above holds
+/// where the host puts that hello; this holds what it says, which is why the host may put it there.
+/// Once in a daemon that was told before and has a session, as above, and once in the first hello of
+/// a fork, whose words make its branch. The copy's own hello after it says the same `seen` and
+/// `was`: it kept nothing of the answer.
+///
+/// Would catch: a hello worded anew after a look at the page in its `was` or its `seen`, which the
+/// host places as the parent's all the same and the test above takes for its parent's. Without its
+/// `was` the parent, a fork of another machine, would be put on the main branch and share it; with
+/// another `seen` its branch would be cut elsewhere.
+#[test]
+fn a_copy_that_says_its_parents_hello_says_every_word_of_it() {
+    let mut hits = [0, 0];
+    for (run, first) in (0..8).map(|run| (run, run % 2 == 0)) {
+        let host = Host::start("words-copied");
+        let older = host.client(3);
+        older.commit(create("x")).unwrap();
+        // The daemon in mch_2: a fork of mch_3 that has said nothing yet, under mark 1, or one that has.
+        let under = u64::from(first);
+        let (mark, armed, looks) = (Arc::new(AtomicU64::new(under)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+        let sequence = {
+            let (mark, armed, looks, machines) = (Arc::clone(&mark), Arc::clone(&armed), Arc::clone(&looks), host.machines.clone());
+            move || {
+                let now = mark.load(Ordering::SeqCst);
+                // The look that lets the word be taken; the capture comes right after it.
+                if armed.swap(false, Ordering::SeqCst) {
+                    machines.place(address(2), "mch_fork", Some("pnt_2"));
+                    mark.store(under + 1, Ordering::SeqCst);
+                }
+                looks.fetch_add(1, Ordering::SeqCst);
+                now
+            }
+        };
+        let aimed = Arc::new(AtomicBool::new(false));
+        // Every word a knock was answered with, and every hello the host let in with what it told.
+        let heard: Arc<Mutex<Vec<u128>>> = Arc::default();
+        let placed: Arc<Mutex<Vec<(Ask, Attached)>>> = Arc::default();
+        let through = {
+            let (aimed, armed, looks, heard, placed) =
+                (Arc::clone(&aimed), Arc::clone(&armed), Arc::clone(&looks), Arc::clone(&heard), Arc::clone(&placed));
+            proxy::start_with(
+                host.at,
+                |_| Fate::Pass,
+                move |ask, answer| match (&ask.body, &answer.body) {
+                    (Question::Knock, Ok(Reply::Word(word))) => {
+                        heard.lock().unwrap().push(*word);
+                        if aimed.swap(false, Ordering::SeqCst) {
+                            let (before, since) = (looks.load(Ordering::SeqCst), Instant::now());
+                            while looks.load(Ordering::SeqCst) == before && since.elapsed() < LONG {
+                                std::thread::sleep(Duration::from_micros(50));
+                            }
+                            armed.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    (Question::Hello { .. }, Ok(Reply::Hello(told))) => placed.lock().unwrap().push((ask.clone(), told.clone())),
+                    _ => {}
+                },
+            )
+        };
+        let options = Options { host: through.at, local: Some(address(2)), patience: LONG };
+        let daemon = if first {
+            older.carried_on(options, sequence, Arc::new(Events::default()))
+        } else {
+            let daemon = Client::new(options, sequence, Arc::new(Events::default()));
+            daemon.commit(create("of the parent")).unwrap();
+            daemon
+        };
+        // Not told to the memory that is copied below.
+        host.client(4).commit(create("y")).unwrap();
+        let (session, seen, was) = (daemon.session(), daemon.seen(), daemon.was());
+        let told_as = if first { "mch_3" } else { "mch_2" };
+        let told_was = Was { volume: host.volume().id(), machine: told_as.into(), branch: MAIN, mark: 0 };
+        assert_eq!((session.is_some(), seen, was.clone()), (!first, 1 + u64::from(!first), Some(told_was)), "run {run}");
+        heard.lock().unwrap().clear();
+        placed.lock().unwrap().clear();
+        aimed.store(true, Ordering::SeqCst);
+        let greeted = daemon.greet(LONG).0.unwrap();
+
+        let (heard, mut placed) = (heard.lock().unwrap().clone(), placed.lock().unwrap().clone());
+        // By mark: the host answers them in that order, and two threads of the proxy may tell it the other way round.
+        placed.sort_by_key(|(ask, _)| ask.mark);
+        let words = |word: u128, session: Option<u128>| Question::Hello { word, session, seen, was: was.clone() };
+        let place = |told: &Attached| (told.who.id.clone(), told.branch, told.origin);
+        let (cut, mut branch_of_the_copy) = (at(MAIN, seen), FIRST);
+        let copy = match &placed[..] {
+            [(parents, told), copy] => {
+                hits[usize::from(first)] += 1;
+                // The hello its parent was about to say, to the last word, and where it would have put the parent.
+                assert_eq!(parents, &Ask { n: 2, mark: under, body: words(heard[0], session) }, "run {run}");
+                if first {
+                    assert_eq!(place(told), ("mch_2".to_owned(), FIRST, cut), "run {run}");
+                    let mch_2 = host.branches().into_iter().find(|branch| branch.key.as_deref() == Some("mch_2"));
+                    assert_eq!(mch_2.map(|branch| (branch.id, branch.parent)), Some((FIRST, cut)), "run {run}");
+                    branch_of_the_copy = BranchId(3);
+                } else {
+                    assert_eq!((place(told), told.session), (("mch_2".to_owned(), MAIN, None), session.unwrap()), "run {run}");
+                }
+                copy
+            }
+            [copy] => copy,
+            _ => panic!("run {run}: {placed:#?}"),
+        };
+        // The copy's own: under its own mark, with what its memory had before, and nothing of the answer.
+        assert_eq!(copy.0, Ask { n: 2, mark: under + 1, body: words(*heard.last().unwrap(), None) }, "run {run}");
+        assert_eq!((place(&copy.1), &copy.1), (("mch_fork".to_owned(), branch_of_the_copy, cut), &greeted), "run {run}");
+        assert_eq!((daemon.greeted(), daemon.session()), (Some(Ok(greeted.clone())), Some(greeted.session)), "run {run}");
+        let done = daemon.commit(create("of the copy")).unwrap();
+        let history = host.history_of(greeted.branch);
+        assert_eq!((history.len() as Seq, history.last().unwrap().id.session), (done.seq, greeted.session), "run {run}");
+        assert!(!names(&daemon, ROOT_INO).contains(&"y".to_owned()), "run {run}");
+        host.recount();
+    }
+    assert!(hits.iter().all(|&hit| hit > 0), "the capture never fell between the word and the hello, in four runs of either: {hits:?}");
+}
+
 /// Would catch: a word compared in part. All its 128 bits were made for the connection, and all
 /// must come back.
 #[test]
