@@ -205,8 +205,8 @@ fn it_recounts_a_copy_of_a_log_and_says_whether_it_is_sound() {
     let (code, said, _) = check(&apart);
     assert_eq!(code, Some(1), "{said}");
     let fault = format!(
-        "\nFAULT branch 2 \"mch_two\": operation 1 of session {:032x} is at version 3 here and at version 3 on branch 1, \
-         and no one question could have given both",
+        "\nFAULT branch 2 \"mch_two\": operation 1 of session {:032x} is at version 3 here and first at version 3 on branch 1, \
+         and no one question could have given all its records up to this one",
         8
     );
     assert!(said.contains(&fault), "{said}");
@@ -226,7 +226,7 @@ fn it_recounts_a_copy_of_a_log_and_says_whether_it_is_sound() {
     }
     let (code, said, _) = check(&collided);
     assert_eq!(code, Some(1), "{said}");
-    let fault = format!("\nFAULT branch 1 \"mch_fork\": operation 2 of session {:032x} is at version 2 here and at version 2 on branch 0", 7);
+    let fault = format!("\nFAULT branch 1 \"mch_fork\": operation 2 of session {:032x} is at version 2 here and first at version 2 on branch 0", 7);
     assert!(said.contains(&fault), "{said}");
     assert_eq!(said.matches("\nFAULT ").count(), 8, "{said}");
     assert!(said.contains("\nand 2 faults more, not told"), "{said}");

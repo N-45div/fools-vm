@@ -9,6 +9,7 @@
 //! promises. For every branch:
 //!
 //! * the store knows it and its parent, and reads them;
+//! * its tip is the same in the list of branches and when the store is asked for it;
 //! * its versions are 1, 2, 3, … up to its tip, with no gap and none beyond;
 //! * no operation id stands in its history twice;
 //! * up to its cut, its history is its parent's, record for record;
@@ -36,11 +37,13 @@
 //! The host fills two things into a question as it commits it: a write that appends
 //! lands where its file ends just before its record, on its own branch, and a time
 //! that is "now" is its record's own time. All else is as the machine sent it, an
-//! offset or a time it named too. So the recount takes two records under one id for
-//! one operation exactly if one question could have given both: the same kind, file,
-//! bytes, names and mode; two writes at one offset, or each at the end of its file;
-//! each time absent on both sides, or set on both and the same, or each its record's
-//! own.
+//! offset or a time it named too. So the recount takes the records under one id for
+//! one operation exactly if one question could have given them all: the same kind,
+//! file, bytes, names and mode; the writes all at one offset, or each at the end of
+//! its file; each time absent in all, or set in all and the same, or in each its
+//! record's own. Two by two is not enough. Of three forks of one point the first may
+//! share its offset with the second and be at its end as the third is, where no
+//! question gives the second and the third.
 //!
 //! That is all it compares, and it leaves this open. A write at an offset the
 //! machine named that is its file's end cannot be told from an append, nor a time
@@ -48,14 +51,18 @@
 //! given both, so they pass, though two questions could have too. A record's own
 //! time and its result are the host's and the store's, not the question's, and are
 //! not compared. Nor is what a fault already stands for: a branch is not read past a
-//! gap or past its tip, and an id twice in one history is not compared again.
+//! gap or past its tip, an id twice in one history is not compared again, and a
+//! record that no question gives with those of its id before it is told and then
+//! left out of what the later ones are held to.
 //!
 //! For each id the recount keeps where it was first seen, a print of all but what
-//! the host fills in, and what the host filled in there: not the operation, whose
-//! bytes may be many. Two operations that differ in that rest have one print only
-//! by a chance too small to count. It asks the store where a file ended only for
-//! two writes that landed apart. What is on the branch that holds the volume's name
-//! is a fault already and no machine's, so it is left out.
+//! the host fills in, and what a question could still have named or left to the
+//! host to give every record of the id read so far: not the operation, whose bytes
+//! may be many. Two operations that differ in that rest have one print only by a
+//! chance too small to count. It asks the store where a file ended only for a write
+//! whose id it has read before: in a log the service wrote those are the operations
+//! sent again, and few. What is on the branch that holds the volume's name is a
+//! fault already and no machine's, so it is left out.
 //!
 //! It also counts, for each fork, its own records in sessions from before the cut,
 //! and how many of those are on its parent's side too. For the same reasons, in a
@@ -67,6 +74,7 @@
 use crate::volume::named;
 use anyhow::Context;
 use fools_store::{BranchId, BranchInfo, Error, LogStore, Op, OpId, Record, Result, Seq, Store, Version};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -163,13 +171,22 @@ struct Own {
     both: bool,
 }
 
-/// Where an operation id was first seen in the own part of a branch: the print of what it did
-/// there, and what the host filled in.
+/// Where an operation id was first seen in the own part of a branch, the print of what it did
+/// there, and what one question could still be that gave every record of the id taken since.
 struct First {
     branch: BranchId,
     seq: Seq,
     print: u128,
-    filled: Filled,
+    could: Could,
+}
+
+impl First {
+    /// Whether one question could have given this record too, with all of the id taken before
+    /// it: then it is taken with them. `print` is its print, `at` where it is.
+    fn takes(&mut self, store: &impl Store, op: &Op, print: u128, at: Version, filled: Filled) -> bool {
+        let left = if self.print == print { self.could.with(store, op, at, filled) } else { None };
+        left.inspect(|left| self.could = *left).is_some()
+    }
 }
 
 /// What the host may have filled into a record as it committed it, and the record's own time:
@@ -193,6 +210,80 @@ impl Filled {
     }
 }
 
+/// What a question could still say of one time of a setattr, to have given every record so far.
+#[derive(Clone, Copy)]
+struct When {
+    /// Nothing: no record has the time.
+    absent: bool,
+    /// A time the machine named: every record has it.
+    named: Option<i64>,
+    /// "Now", which the host fills in: every record has its own time.
+    now: bool,
+}
+
+impl When {
+    fn of(time: Option<i64>, own: i64) -> Self {
+        When { absent: time.is_none(), named: time, now: time == Some(own) }
+    }
+
+    /// What is left with one record more that has `time` and is of the time `own`; nothing, if no
+    /// question gives that too.
+    fn with(self, time: Option<i64>, own: i64) -> Option<Self> {
+        let left = When {
+            absent: self.absent && time.is_none(),
+            named: self.named.filter(|&named| time == Some(named)),
+            now: self.now && time == Some(own),
+        };
+        (left.absent || left.named.is_some() || left.now).then_some(left)
+    }
+}
+
+/// What one question could still be that gave every record of an operation id taken so far, their
+/// rest being the same. The host fills in the offset of a write and each time of a setattr only
+/// where the machine left it to the host. So of each of the three the records either all have what
+/// the machine named, or each has what the host filled in for it: one of the two for them all, and
+/// not one for some and the other for the rest.
+#[derive(Clone, Copy)]
+struct Could {
+    /// Where the first record is, and the offset it has.
+    first: Version,
+    offset: u64,
+    /// The machine named the offset: every record has the first one's.
+    named: bool,
+    /// It left the offset to the host: every record is where its file ended just before it. The
+    /// store is not asked while there is one record alone, so that a log costs a read only for a
+    /// write sent again.
+    end: Option<bool>,
+    atime: When,
+    mtime: When,
+}
+
+impl Could {
+    fn of(at: Version, filled: Filled) -> Self {
+        let (atime, mtime) = (When::of(filled.atime_ns, filled.time_ns), When::of(filled.mtime_ns, filled.time_ns));
+        Could { first: at, offset: filled.offset, named: true, end: None, atime, mtime }
+    }
+
+    /// What is left with one record more, `op` being its operation or any other's of the id, `at`
+    /// where it is; nothing, if no one question gives it with the others.
+    fn with(self, store: &impl Store, op: &Op, at: Version, filled: Filled) -> Option<Self> {
+        // An append lands where its file ends just before its record, on its own branch; where there is
+        // no such file it is at no end. A write at an offset the machine named that is the end cannot be
+        // told from an append: one question could have given both, so that is one operation.
+        let at_end = |at: Version, offset| match op {
+            Op::Write { ino, .. } => {
+                at.seq.checked_sub(1).is_some_and(|seq| store.getattr(Version { seq, ..at }, *ino).is_ok_and(|attr| attr.size == offset))
+            }
+            _ => false,
+        };
+        let named = self.named && filled.offset == self.offset;
+        let end = self.end.unwrap_or_else(|| at_end(self.first, self.offset)) && at_end(at, filled.offset);
+        // A time the host filled in is its record's own; one the machine named is the same in all.
+        let (atime, mtime) = (self.atime.with(filled.atime_ns, filled.time_ns)?, self.mtime.with(filled.mtime_ns, filled.time_ns)?);
+        (named || end).then_some(Could { named, end: Some(end), atime, mtime, ..self })
+    }
+}
+
 fn called(info: &BranchInfo) -> String {
     match &info.key {
         Some(key) => format!("branch {} {key:?}", info.id.0),
@@ -201,7 +292,7 @@ fn called(info: &BranchInfo) -> String {
 }
 
 /// The rest of an operation: all but what the host may fill in as it commits it, the offset of a
-/// write and the times of a setattr. Those are compared apart, see [`one_question`].
+/// write and the times of a setattr. Those are compared apart, see [`Could`].
 fn plain(op: &Op) -> Op {
     match op {
         Op::Write { ino, data, .. } => Op::Write { ino: *ino, offset: 0, data: data.clone() },
@@ -210,35 +301,14 @@ fn plain(op: &Op) -> Op {
     }
 }
 
-/// Whether one question could have given two records whose rest is the same, `op` being either:
-/// each with the version it is at and what the host may have filled into it.
-fn one_question(store: &impl Store, op: &Op, (at, one): (Version, Filled), (other_at, other): (Version, Filled)) -> bool {
-    // A time the host filled in is its record's own; one the machine named is the same on both sides.
-    let time = |mine: Option<i64>, theirs: Option<i64>| match (mine, theirs) {
-        (Some(mine), Some(theirs)) => mine == theirs || (mine == one.time_ns && theirs == other.time_ns),
-        _ => mine == theirs,
-    };
-    // An append lands where its file ends just before its record, on its own branch; where there is
-    // no such file it is at no end. A write at an offset the machine named that is the end cannot be
-    // told from an append: one question could have given both, so that is one operation. The store is
-    // asked only of two writes that landed apart, so that a sound log costs no reads more.
-    let at_end = |at: Version, offset| match op {
-        Op::Write { ino, .. } => {
-            at.seq.checked_sub(1).is_some_and(|seq| store.getattr(Version { seq, ..at }, *ino).is_ok_and(|attr| attr.size == offset))
-        }
-        _ => false,
-    };
-    let times = time(one.atime_ns, other.atime_ns) && time(one.mtime_ns, other.mtime_ns);
-    times && (one.offset == other.offset || (at_end(at, one.offset) && at_end(other_at, other.offset)))
-}
-
 /// Whether one question could have given two records of a volume, each with the branch it is on,
 /// as the host would have filled it in on each side: then they are taken for one operation, sent
-/// twice. The recount holds every operation id of a volume to this, with a print in place of the
-/// rest of the record where the id was first seen.
+/// twice. The recount holds all the records of an operation id to this together, not two by two,
+/// with a print in place of the rest of the record where the id was first seen.
 pub fn alike(store: &impl Store, (on, one): (BranchId, &Record), (other_on, other): (BranchId, &Record)) -> bool {
-    let at = |branch, record: &Record| (Version { branch, seq: record.seq }, Filled::of(record));
-    plain(&one.op) == plain(&other.op) && one_question(store, &one.op, at(on, one), at(other_on, other))
+    let at = |branch, record: &Record| Version { branch, seq: record.seq };
+    let both = || Could::of(at(on, one), Filled::of(one)).with(store, &one.op, at(other_on, other), Filled::of(other));
+    plain(&one.op) == plain(&other.op) && both().is_some()
 }
 
 /// The rest of an operation, see [`plain`], in sixteen bytes: kept for every operation id of a
@@ -305,6 +375,9 @@ pub fn check(store: &impl Store) -> Result<Report> {
         if info.parent.is_some() {
             report.forks.push(counted);
         }
+    }
+    if branches.is_empty() {
+        report.faults.push("the store tells no branch at all, and every volume has its main one".into());
     }
     Ok(report)
 }
@@ -405,6 +478,17 @@ fn branch(store: &impl Store, info: &BranchInfo, mut ids: Option<&mut HashMap<Op
         faults.add(format!("it was cut at version {cut}, above its own tip {}", info.tip));
     }
 
+    // The tip in the list of branches is the one the store tells when asked for it. Where the two
+    // differ the history is read up to the lesser: a store whose list tells a tip of the largest
+    // number, and whose history never ends, is not read for ever. A store that will not tell the
+    // tip will not read the branch either, which is told below.
+    let most = match store.tip(info.id) {
+        Ok(tip) if tip != info.tip => {
+            faults.add(format!("the list of branches tells its tip as {}, and the store, asked for it, as {tip}", info.tip));
+            tip.min(info.tip)
+        }
+        _ => info.tip,
+    };
     let mut versions: HashMap<OpId, Seq> = HashMap::new();
     // The sessions with a record at or below the cut, and those of the branch's own part.
     let (mut before, mut sessions): (HashSet<u128>, HashSet<u128>) = Default::default();
@@ -417,8 +501,8 @@ fn branch(store: &impl Store, info: &BranchInfo, mut ids: Option<&mut HashMap<Op
     'pages: loop {
         let Some(page) = faults.read(store.tail(info.id, after, PAGE), || "it".into()) else { break };
         if page.is_empty() {
-            if after < info.tip {
-                faults.add(format!("its history ends at version {after}, and its tip is {}", info.tip));
+            if after < most {
+                faults.add(format!("its history ends at version {after}, and its tip is {most}"));
             }
             break;
         }
@@ -436,8 +520,8 @@ fn branch(store: &impl Store, info: &BranchInfo, mut ids: Option<&mut HashMap<Op
                 break 'pages;
             }
             // What is beyond the tip it was told is not counted.
-            if record.seq > info.tip {
-                faults.add(format!("its history goes on beyond its tip {}: it has version {}", info.tip, record.seq));
+            if record.seq > most {
+                faults.add(format!("its history goes on beyond its tip {most}: it has version {}", record.seq));
                 break 'pages;
             }
             after = record.seq;
@@ -457,17 +541,24 @@ fn branch(store: &impl Store, info: &BranchInfo, mut ids: Option<&mut HashMap<Op
                 // One id, one operation, in the own parts of all the branches.
                 if let Some(ids) = ids.as_deref_mut().filter(|_| once) {
                     let (mine, filled) = (print(&record.op), Filled::of(&record));
-                    let first = ids.entry(record.id).or_insert(First { branch: info.id, seq: record.seq, print: mine, filled });
-                    let there = (Version { branch: first.branch, seq: first.seq }, first.filled);
-                    let here = (Version { branch: info.id, seq: record.seq }, filled);
-                    let one_operation = first.print == mine && one_question(store, &record.op, there, here);
-                    if !one_operation {
-                        let OpId { session, counter } = record.id;
-                        faults.add(format!(
-                            "operation {counter} of session {session:032x} is at version {} here and at version {} on branch {}, \
-                             and no one question could have given both: two memories used one number",
-                            record.seq, first.seq, first.branch.0
-                        ));
+                    let here = Version { branch: info.id, seq: record.seq };
+                    let first = match ids.entry(record.id) {
+                        Entry::Vacant(new) => {
+                            new.insert(First { branch: info.id, seq: record.seq, print: mine, could: Could::of(here, filled) });
+                            None
+                        }
+                        Entry::Occupied(first) => Some(first.into_mut()),
+                    };
+                    if let Some(first) = first {
+                        let one_operation = first.takes(store, &record.op, mine, here, filled);
+                        if !one_operation {
+                            let OpId { session, counter } = record.id;
+                            faults.add(format!(
+                                "operation {counter} of session {session:032x} is at version {} here and first at version {} on branch {}, \
+                                 and no one question could have given all its records up to this one: two memories used one number",
+                                record.seq, first.seq, first.branch.0
+                            ));
+                        }
                     }
                 }
                 if info.parent.is_some() {
@@ -781,8 +872,8 @@ mod tests {
     /// first seen at version `there` on branch `on` as another operation.
     fn two_operations(of: &str, counter: u64, session: u128, here: Seq, there: Seq, on: u64) -> String {
         format!(
-            "{of}: operation {counter} of session {session:032x} is at version {here} here and at version {there} on branch {on}, \
-             and no one question could have given both: two memories used one number"
+            "{of}: operation {counter} of session {session:032x} is at version {here} here and first at version {there} on branch {on}, \
+             and no one question could have given all its records up to this one: two memories used one number"
         )
     }
 
@@ -1198,6 +1289,10 @@ mod tests {
             (set(None, Some(1000), None), set(None, Some(2000), None)),
             (set(None, Some(1), None), set(None, Some(1000), None)),
             (set(None, None, Some(1)), set(None, None, None)),
+            (set(None, None, None), set(None, None, Some(2))),
+            // Each beyond its own end, which is no end; each of the other's time, which is not its own.
+            (append("x", 12), append("x", 20)),
+            (set(None, Some(2), None), set(None, Some(1), None)),
         ];
         for (op, other) in filled {
             assert_eq!(print(&op), print(&other), "{op:?} {other:?}");
@@ -1219,7 +1314,8 @@ mod tests {
         assert_eq!(said, ["branch 0: its history goes on beyond its tip 4: it has version 5"]);
         // Its list of branches tells a tip below the last record.
         let report = check(&Lying(forked(), |_, records| records, |branches: &mut Vec<BranchInfo>| branches[0].tip = 3)).unwrap();
-        assert_eq!(report.faults, ["branch 0: its history goes on beyond its tip 3: it has version 4"]);
+        let two = "branch 0: the list of branches tells its tip as 3, and the store, asked for it, as 4";
+        assert_eq!(report.faults, [two, "branch 0: its history goes on beyond its tip 3: it has version 4"]);
         assert_eq!((report.commits, report.branches[0].as_str()), (3 + 2, "branch 0 (main): tip 3, 3 of its own, 1 sessions"));
     }
 
@@ -1258,8 +1354,8 @@ mod tests {
     fn a_tip_of_the_largest_number_overflows_nothing() {
         let lie = |branches: &mut Vec<BranchInfo>| branches.iter_mut().for_each(|branch| branch.tip = u64::MAX);
         let report = check(&Lying(forked(), |_, records| records, lie)).unwrap();
-        let ends = |of: &str| format!("{of}: its history ends at version 4, and its tip is {}", u64::MAX);
-        assert_eq!(report.faults, [ends("branch 0"), ends("branch 1 \"mch_fork\"")]);
+        let two = |of: &str| format!("{of}: the list of branches tells its tip as {}, and the store, asked for it, as 4", u64::MAX);
+        assert_eq!(report.faults, [two("branch 0"), two("branch 1 \"mch_fork\"")]);
         assert_eq!(report.commits, 6);
     }
 
