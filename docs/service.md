@@ -188,12 +188,13 @@ holds what the first run did.
 mark differs from that of the connection's hello, so it is refused and opens its own.
 Only a question that was already on its way at the capture still has the old mark.
 It is the parent's, and is done on the parent's branch if at all; the fork does not
-use the answer and asks for itself. A fork closes the parent's connection as it
-leaves it, and while it still has the parent's address the host may take that for
-the parent's own close. The parent then opens another connection and says hello
-again: one more knock, and nothing lost, since an operation keeps its session and
-its number. That is argued from how virtax carries connections into a fork, and no
-test here shows it.
+use the answer and asks for itself. A fork closes the parent's connection: in the
+hook after its start, before it says hello, or else at its next question, once
+that has tried a new connection. While it still has the parent's address the host
+may take that for the parent's own close. The parent then opens another connection
+and says hello again: one more knock, and nothing lost, since an operation keeps
+its session and its number. That is argued from how virtax carries connections
+into a fork. No test here shows it, and the cluster runs do not tell either way.
 
 **A restart of the host** changes nothing here: the record is in the log, and the
 rest comes with the hello. A fork that says hello before its parent does gets its own
@@ -249,9 +250,13 @@ A store that tells no branch at all is not sound: every volume has its main one.
 How far it reads is what the store itself tells. A history is read up to the lesser
 of its two tips and one page beyond at most, and a branch whose tip the store will
 not tell not past its first page. What a parent did after a cut is read up to the
-parent's lesser tip, and no further once a page does not go on from the one before.
-A store on a real log tells one tip and reads in order; the stores of the tests do
-not, and an attack found two that the recount read without end.
+parent's lesser tip, the least the list tells of it, and one page beyond at most.
+A page of it whose records are not the next versions, each in its place, is told
+and ends that reading, and a record above the tip is not taken. A parent the list
+does not have is told; its fork is still held to it up to the cut, and its side is
+not read. A store on a real log tells one tip, lists a branch once and reads in
+order. The stores of the tests do not: two attacks found five that the recount read
+without end, or took a record from that was not the branch's.
 
 And one promise of the service, which the store cannot see, because it looks for
 an id in one branch's history only: in the whole volume, one operation id is one
@@ -290,6 +295,11 @@ It does not show:
   operation, not the operation, whose bytes may be many;
 - anything about a branch after its first gap or after a record beyond its tip, or
   about a branch whose tip the store will not tell: none of that one is counted;
+- that a store gives the same records each time it is asked. A parent's history is
+  read once for the parent and again for each fork, and what the store gives is
+  taken as it comes each time;
+- an end, on a store that tells the largest number as both tips of a branch and
+  gives records in order without end: by its own word that is its history;
 - anything the store's own code reads wrongly: it reads through that code;
 - that everything a program was told is in the log. The tests that compare a log
   with what the clients were told show that; the recount knows no client.
@@ -334,7 +344,10 @@ machine is on is in the log.
   from a point it only makes the fork introduce itself sooner.
 - What the daemon shows of itself (`Status`) is what the host told this memory. In a
   fork that is nothing until its own hello is answered, not what its parent was told.
-- A connection is not used again once the page's `sequence` has changed. A wait for
+- Nothing new is asked on a connection once the daemon has seen that the page's
+  `sequence` changed. What it was sending at that moment, a hello among it, it may
+  still send to the end: it looks at the page before it asks and while it waits,
+  not while a write goes through. A wait for
   an answer looks at it about every 20 ms, and once more when the answer is there: an
   answer that lay in the socket at the capture was the parent's.
 - `seen` is the highest version any answer has told. It is raised before the answer
@@ -447,12 +460,12 @@ machine is on is in the log.
   writers sharing syncs; a host of another version, which a daemon gives up on at
   once and says why; a daemon of protocol 3 told so; a worker slower than the host
   waits for it, refused in time and let in at the next knock; a word whose every
-  bit is drawn, and whose halves are drawn apart; a hello that cannot be read, and
+  bit is drawn, and is not 64 bits said twice; a hello that cannot be read, and
   something else than a hello after a knock, a second knock among it; the worker
   asked once for a connection, at its knock; a connection that never knocks, or
-  never says hello, ended after 10 s; a daemon that waits looking at the page some
-  fifty times a second; a knock answered with something else than a word, asked
-  again. *Does not show:* anything about real networks or virtax.
+  never says hello, ended after 10 s; a daemon that waits looking at the page more
+  than twenty times a second; a knock answered with something else than a word,
+  asked again. *Does not show:* anything about real networks or virtax.
 - **Forks in one process** (`fools-guest/tests/fork.rs`). A fork is a second client
   with a copy of the first one's memory, at another machine's address and with another
   `sequence`. *Shows:* the cut; an operation caught before and after the host did it,
@@ -473,8 +486,8 @@ machine is on is in the log.
   again as itself; a second start from one point, whose operations are not
   answered with the first's; two memories forced onto one session. In random runs of up to 40
   machines, repeatable from a seed, with lost messages, captures in the middle of
-  operations, appends among them that land further on in the fork than in its
-  parent, wakes, crashes of daemons and restarts of the host, every branch's log
+  operations, appends among them that land at one place on one branch and at another
+  on the next, wakes, crashes of daemons and restarts of the host, every branch's log
   is exactly what its clients were told and shares its parent's exactly up to the cut,
   and the recount below finds it sound. *Does not show:* a real capture: the copy is
   made of the fields that matter, not of a machine's memory.
@@ -507,10 +520,11 @@ machine is on is in the log.
   fork, a second start and a wake recount sound, also where every copy is done
   before its parent; so do some four hundred batches on three branches at once. A
   store that will not read a branch or tell its tip, tells a tip of the largest
-  number in its list or when asked, leaves a parent out of its list, gives the same
-  page again or never ends, ends nothing and is read to an end. *Does not show:*
-  that it finds what nobody thought of; the oracle shares the rule's words with the
-  recount, though not its code.
+  number in its list or when asked, lists a parent twice or not at all, gives the
+  same page again, old records with one new one at their end, or a record above a
+  parent's tip, or goes on past the tip it tells, ends nothing: the recount ends,
+  and takes none of it. *Does not show:* that it finds what nobody thought of; the
+  oracle shares the rule's words with the recount, though not its code.
 - **Planted bugs** (`scripts/mutants service`). 123 known mistakes put into a copy of
   the host, the recount, the daemon or the messages, one at a time: 34, 51, 26 and
   12. 27 of them came out of the attacks on the handshake and the recount: bugs
