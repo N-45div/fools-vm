@@ -182,7 +182,35 @@ fn it_recounts_a_copy_of_a_log_and_says_whether_it_is_sound() {
     let fork = "branch 1 \"mch_fork\" from branch 0 at version 1: tip 3, 2 of its own, 2 sessions; \
                 1 of its own in sessions from before the cut, 1 of them also on its parent's side";
     assert!(said.contains(fork), "{said}");
-    assert!(said.contains("sound: 2 branches, 5 commits"), "{said}");
+    let sound = "\nsound: 2 branches, 5 commits: the copy replays, the recount agrees with the store, \
+                 and one question could have given all the records of each operation id in the volume\n";
+    assert!(said.ends_with(sound), "{said}");
+
+    // Two forks of one point that each wrote under one number to their file, at two places that
+    // were not its end: no one question could have given both.
+    let apart = dir.0.join("apart.log");
+    {
+        let mut store = LogStore::open(&apart).unwrap();
+        let write = |branch, session, counter, offset, data: &str| {
+            let op = Op::Write { ino: 2, offset, data: data.to_owned().into() };
+            Request { branch, id: OpId { session, counter }, time_ns: 0, op }
+        };
+        send(&mut store, BranchId::MAIN, 7, 1, "lines");
+        let cut = store.commit(write(BranchId::MAIN, 7, 2, 0, "0123456789")).unwrap().seq;
+        let one = store.branch(BranchId::MAIN, cut, "mch_one").unwrap();
+        let two = store.branch(BranchId::MAIN, cut, "mch_two").unwrap();
+        store.commit(write(one, 8, 1, 3, "x")).unwrap();
+        store.commit(write(two, 8, 1, 7, "x")).unwrap();
+    }
+    let (code, said, _) = check(&apart);
+    assert_eq!(code, Some(1), "{said}");
+    let fault = format!(
+        "\nFAULT branch 2 \"mch_two\": operation 1 of session {:032x} is at version 3 here and at version 3 on branch 1, \
+         and no one question could have given both",
+        8
+    );
+    assert!(said.contains(&fault), "{said}");
+    assert!(said.ends_with("\nNOT SOUND: 1 faults\n"), "{said}");
 
     // Two memories that used the same numbers, each for operations of its own: ten faults on the
     // fork's branch, of which eight are told and the rest counted.
