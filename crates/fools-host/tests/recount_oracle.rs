@@ -499,10 +499,18 @@ fn a_store_that_tells_no_branch_is_not_sound() {
 
 /// A store whose `tail` gives the first records again whatever it is asked for: the recount ends,
 /// and tells the fault.
+///
+/// Would catch: a recount that takes whatever version comes next, and so reads such a store for
+/// ever. It is run aside and given a minute, so that this is a test that fails and not one that
+/// never ends.
 #[test]
 fn a_store_that_gives_the_same_page_again_is_read_to_an_end() {
-    let records = |store: &MemStore, branch: BranchId, _after: Seq, limit: usize| store.tail(branch, 0, limit);
-    let report = check(&Lying { store: small(), records, branches: |_: &mut Vec<BranchInfo>| {} }).unwrap();
+    let (done, report) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let records = |store: &MemStore, branch: BranchId, _after: Seq, limit: usize| store.tail(branch, 0, limit);
+        let _ = done.send(check(&Lying { store: small(), records, branches: |_: &mut Vec<BranchInfo>| {} }).unwrap());
+    });
+    let report = report.recv_timeout(std::time::Duration::from_secs(60)).expect("the recount did not end in a minute");
     assert!(!report.sound());
     assert!(report.faults.iter().any(|fault| fault.contains("after version")), "{:?}", report.faults);
 }
