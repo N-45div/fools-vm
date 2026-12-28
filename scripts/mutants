@@ -22,9 +22,10 @@
 #   its branch, whatever the order;
 # - not releasing the key when a failed branch is undone: the store is poisoned
 #   by then and answers no `branch` call;
-# - a connection that has ended kept as its machine's speaker (`Job::Gone` not
-#   dropping it): nobody can send on a connection that has ended, and the next
-#   hello of its machine replaces it.
+# - a connection that has ended never reported to the committer (the server not
+#   sending `Job::Gone`): nobody can send on a connection that has ended, and the
+#   next hello of its machine replaces it. The committer not dropping one that is
+#   reported is planted below.
 set -uo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
@@ -220,6 +221,11 @@ mutant hello-under-another-mark-than-its-knock server.rs \
 mutant word-of-a-machine-that-is-gone-makes-a-branch committer.rs \
     'if mark == was.mark {' \
     'if false {'
+
+# A connection that has ended is still its machine's speaker.
+mutant gone-connection-still-speaks committer.rs \
+    'self.speaking.remove(&conn);' \
+    'let _ = conn;'
 
 mutant branch-made-without-a-look committer.rs \
     'match self.branches.get(&who.id) {' \
@@ -496,6 +502,13 @@ mutant seen-not-raised-by-a-hello client.rs \
     'self.seen.fetch_max(answer.seq, Ordering::Relaxed);
                 self.lost' \
     'self.lost'
+
+# A hello that named its session takes whatever session the answer has for its own.
+mutant session-taken-from-any-hello client.rs \
+    'if session.is_none() {
+                    own.session = Some((attached.session, sequence));
+                }' \
+    'own.session = Some((attached.session, sequence));'
 
 mutant was-kept-from-the-first-hello client.rs \
     'own.was = Some(Was {' \
