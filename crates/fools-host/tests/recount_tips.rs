@@ -375,3 +375,25 @@ fn a_page_that_goes_on_past_the_largest_number_on_a_parents_side_is_told() {
         format!("branch 1 \"mch_fork\": its parent, branch 0, asked for what comes after version {}, gives version 7 as record 2", u64::MAX - 1);
     assert!(report.faults.contains(&fault), "{:?}", report.faults);
 }
+
+// ---- What an attack on the second form of this found ----
+
+/// Would catch: a branch the list tells twice read, for one of its entries, up to the tip of that
+/// entry alone, not the least the list tells of the branch, which its side is held to. The list
+/// tells the main branch twice: as it is, with its tip 4, and again at its end with the largest
+/// number there is, which the store tells when asked too. Past version 4 the store makes records
+/// up, in order. The fork's reading of the main branch's side ends at 4, and so does the reading of
+/// the first entry, a page past it; that of the second goes on until the store gives up, after a
+/// hundred pages.
+#[test]
+fn a_branch_told_twice_in_the_list_is_read_no_further_than_the_least_tip_the_list_tells() {
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let tips = |store: &MemStore, branch: BranchId| if branch == MAIN { Ok(u64::MAX) } else { store.tip(branch) };
+    let list = |branches: &mut Vec<BranchInfo>| {
+        let again = BranchInfo { tip: u64::MAX, ..branches[0].clone() };
+        branches.push(again);
+    };
+    let report = recounted(Told { store: small(), tips, records: endless(&MADE), list });
+    let made = MADE.load(Ordering::SeqCst);
+    assert!(made <= 2 * PAGE, "the recount read {made} records past the main branch's least tip 4, and then: {:?}", report.faults);
+}

@@ -24,16 +24,16 @@
 //! the records it read, not the tips it was told.
 //!
 //! How far it reads is what the store itself tells. A history is read up to the
-//! lesser of its two tips, and one page beyond at most. A branch whose tip the store
-//! will not tell is not read past its first page: nothing says where it ends. A
-//! parent's side is read up to the parent's lesser tip, the least the list tells of
-//! it where it tells it more than once, and one page beyond at most; a page of it
-//! whose records are not the next versions, each in its place, is told and ends the
-//! reading, and a record above that tip is not taken. A parent the list does not
-//! have is told, held to its fork up to the cut, and its side is not read. A store
-//! that tells the largest number as both tips of a branch, and gives records in
-//! order without end, is read as far as it gives: by its own word that is its
-//! history.
+//! least of its tips, the one the store tells when asked and each the list tells of
+//! it, and one page beyond at most. A branch whose tip the store will not tell is
+//! not read past its first page: nothing says where it ends. A parent's side is read
+//! up to that same least tip of the parent, and one page beyond at most; a page of
+//! it whose records are not the next versions, each in its place, is told and ends
+//! the reading, and a record above that tip is not taken, nor told. A parent the
+//! list does not have is told, held to its fork up to the cut, and its side is not
+//! read. A store that tells the largest number as every tip of a branch, and gives
+//! records in order without end, is read as far as it gives: by its own word that is
+//! its history.
 //!
 //! Beyond the store it checks one promise of the service: in the whole volume, one
 //! operation id is one operation. The host hands out a session for one run of one
@@ -521,6 +521,9 @@ fn branch(
         Ok(_) => (info.tip, None),
         Err(error) => (info.tip, Some(error)),
     };
+    // Nor past the least tip the list tells of it, which its side is held to where it is a
+    // parent: a list that tells a branch twice tells one history, and it ends where either says.
+    let most = listed.get(&info.id).map_or(most, |&least| most.min(least));
     let mut versions: HashMap<OpId, Seq> = HashMap::new();
     // The sessions with a record at or below the cut, and those of the branch's own part.
     let (mut before, mut sessions): (HashSet<u128>, HashSet<u128>) = Default::default();
