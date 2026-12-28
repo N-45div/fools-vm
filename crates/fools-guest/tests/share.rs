@@ -499,8 +499,9 @@ fn every_bit_of_a_word_is_drawn() {
     assert_eq!((any, every), (u128::MAX, 0), "{any:032x} {every:032x}");
 }
 
-/// Would catch: a word of 64 random bits said twice, or another word of fewer random bits that one
-/// half tells from the other. Every bit of it changes, and the test above sees nothing.
+/// Would catch: a word of 64 random bits said twice, as they are or with some of them turned. Every
+/// bit of such a word changes, and the test above sees nothing. It does not catch a half made from
+/// the other in some other way: no test can try them all.
 #[test]
 fn the_two_halves_of_a_word_are_drawn_apart() {
     let host = Host::start("halves");

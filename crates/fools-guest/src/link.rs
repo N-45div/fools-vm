@@ -1,6 +1,7 @@
 //! One connection to the host service: a question out, its answer in. An answer
 //! that is not to the question asked is an error. A wait looks up often, so that
-//! a machine that turns out to be a fork leaves its parent's connection at once.
+//! a machine that turns out to be a fork leaves its parent's connection at its
+//! next look: what it was writing at the capture it may still write to the end.
 
 use fools_proto::codec::{length, PREFIX};
 use fools_proto::wire::{Answer, Ask, Question};

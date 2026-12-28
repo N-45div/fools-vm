@@ -644,7 +644,7 @@ fn the_worker_is_asked_who_calls_before_the_caller_is_given_its_word() {
 fn a_copy_that_gives_back_its_parents_word_says_its_parents_hello_and_keeps_nothing_of_the_answer() {
     // How often the capture fell where it was aimed: the daemon may be late for its look, and then
     // the copy does not get as far as a hello. Nor would it ever, in a daemon that looked at the page
-    // again before its hello: the test would then show nothing, and says so at its end.
+    // again before its hello and gave up there: the test would then show nothing, and says so at its end.
     let mut hit = 0;
     for run in 0..6 {
         let host = Host::start("word-heard-then-copied");
@@ -713,7 +713,7 @@ fn a_copy_that_gives_back_its_parents_word_says_its_parents_hello_and_keeps_noth
         let recount = host.recount();
         assert!(recount.sound(), "run {run}: {:?}", recount.faults);
     }
-    let never = "the capture never fell between the word and the hello, or the daemon looks at the page again before it says hello";
+    let never = "the capture never fell between the word and the hello, or the daemon looks at the page again and gives up before it says hello";
     assert!(hit > 0, "in six runs no copy said its parent's hello: {never}");
 }
 
@@ -830,7 +830,7 @@ fn a_copy_that_says_its_parents_hello_says_every_word_of_it() {
         assert!(!names(&daemon, ROOT_INO).contains(&"y".to_owned()), "run {run}");
         host.recount();
     }
-    let never = "the capture never fell between the word and the hello, or the daemon looks at the page again before it says hello";
+    let never = "the capture never fell between the word and the hello, or the daemon looks at the page again and gives up before it says hello";
     assert!(hits.iter().all(|&hit| hit > 0), "in four runs of either kind no copy said its parent's hello: {never}: {hits:?}");
 }
 
@@ -1425,8 +1425,10 @@ impl Book {
         machine
     }
 
-    /// Checks every branch's log against everything the clients were told.
-    fn check(&self, host: &Host) {
+    /// Checks every branch's log against everything the clients were told. Returns how many appends
+    /// are on more than one branch at offsets that differ: one operation, under way at a capture, which
+    /// the host put where each branch's file ended.
+    fn check(&self, host: &Host) -> usize {
         let branches = host.branches();
         // What `fools-host check` says of a copy of a log, which knows nothing of the clients.
         let recount = host.recount();
@@ -1439,6 +1441,8 @@ impl Book {
         assert!(recount.forks.iter().all(|fork| fork.carried <= 1), "{:?}", recount.forks);
         assert!(recount.forks.iter().map(|fork| fork.carried).sum::<u64>() <= self.in_flight as u64, "{:?}", recount.forks);
         let mut found = HashSet::new();
+        // Where each append landed, on each branch that has it above its cut.
+        let mut landed: HashMap<(u128, u64), HashSet<u64>> = HashMap::new();
         for branch in &branches {
             let place = (branch.id, branch.parent);
             match &branch.key {
@@ -1463,9 +1467,12 @@ impl Book {
                 let request = Request { branch: MAIN, id: record.id, time_ns: record.time_ns, op: record.op.clone() };
                 let again = replay.commit(request).unwrap();
                 assert_eq!((again.seq, again.result, again.duplicate), (record.seq, record.result, false), "{branch:?}: {:?}", record.id);
-                if let (Some((_, said)), Some(op)) = (told, &asked) {
+                if let (Some(((_, fill), said)), Some(op)) = (told, &asked) {
                     assert_eq!((op, said), (&record.op, &Ok((record.seq, record.result))), "{branch:?}: {:?}", record.id);
                     found.insert((branch.id, record.id.session, record.id.counter));
+                    if let (Op::Write { offset, .. }, true) = (&record.op, *fill == END) {
+                        landed.entry((record.id.session, record.id.counter)).or_default().insert(*offset);
+                    }
                 }
                 assert!(told.is_some() || seq <= cut as u64, "nobody asked for {record:?} on {branch:?}");
             }
@@ -1475,6 +1482,7 @@ impl Book {
             assert_eq!(found.contains(id), said.is_ok(), "{id:?} {op:?}: {said:?}");
         }
         assert_eq!(branches.len() - 1, self.places.values().filter(|(_, cut)| cut.is_some()).count());
+        landed.values().filter(|offsets| offsets.len() > 1).count()
     }
 
     /// The most forks in a row, each of the one before.
@@ -1497,6 +1505,8 @@ struct Tale {
     in_flight: usize,
     inherited: usize,
     appends: usize,
+    /// Appends that are on more than one branch, at offsets that differ.
+    apart: usize,
     restarts: usize,
     wakes: usize,
     crashes: usize,
@@ -1589,10 +1599,10 @@ fn story(seed: u64, steps: usize) -> Tale {
         points.drain(..old);
     }
     let book = book.into_inner().unwrap();
-    book.check(&host);
+    let apart = book.check(&host);
     tale.committed =
         (host.branches().iter()).map(|branch| host.history_of(branch.id).into_iter().map(|record| (record.op, record.result)).collect()).collect();
-    Tale { depth: book.depth(), in_flight: book.in_flight, inherited: book.inherited, appends: book.appends, ..tale }
+    Tale { depth: book.depth(), in_flight: book.in_flight, inherited: book.inherited, appends: book.appends, apart, ..tale }
 }
 
 /// `FOOLS_SEED` runs one seed, `FOOLS_SEEDS` that many from 1 on; without either, eight.
@@ -1610,15 +1620,16 @@ fn every_branch_tells_what_its_clients_were_told() {
     let sum = |of: fn(&Tale) -> usize| tales.iter().map(of).sum::<usize>();
     let (forks, untold, again) = (sum(|tale| tale.forks), sum(|tale| tale.untold), sum(|tale| tale.again));
     let (in_flight, inherited) = (sum(|tale| tale.in_flight), sum(|tale| tale.inherited));
-    let appends = sum(|tale| tale.appends);
+    let (appends, apart) = (sum(|tale| tale.appends), sum(|tale| tale.apart));
     let (restarts, wakes, crashes) = (sum(|tale| tale.restarts), sum(|tale| tale.wakes), sum(|tale| tale.crashes));
     let depth = tales.iter().map(|tale| tale.depth).max().unwrap();
     let said = format!(
         "{forks} forks, {untold} of a memory never told who it is, {again} started again from their point, {in_flight} with an operation \
-         in flight, {appends} of them appends, {inherited} of these seen unknowingly, up to {depth} in a row; {restarts} restarts, {wakes} wakes, {crashes} crashes"
+         in flight, {inherited} of these seen unknowingly, {appends} of them appends; {apart} appends on more than one branch at offsets that differ; \
+         up to {depth} forks in a row; {restarts} restarts, {wakes} wakes, {crashes} crashes"
     );
     eprintln!("{} runs: {said}", tales.len());
-    let few = forks < 80 || untold < 10 || again < 20 || in_flight < 30 || appends < 10 || inherited < 3 || depth < 3;
+    let few = forks < 80 || untold < 10 || again < 20 || in_flight < 30 || appends < 10 || apart < 3 || inherited < 3 || depth < 3;
     let tame = tales.len() >= 8 && (few || restarts < 20 || wakes < 20 || crashes < 10);
     assert!(!tame, "too tame: {said}");
 }

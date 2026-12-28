@@ -666,7 +666,7 @@ fn the_random_volumes_have_what_the_rule_is_for() {
 #[test]
 fn the_recount_tells_the_very_records_that_no_question_gives_with_those_taken_before_them() {
     let mut wrong = Vec::new();
-    for seed in 1..=seeds() / 4 {
+    for seed in 1..=seeds() {
         let store = volume(seed);
         let mut expected = Vec::new();
         for records in by_id(&store).values() {
