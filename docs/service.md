@@ -528,15 +528,19 @@ machine is on is in the log.
   parent's tip, or goes on past the tip it tells, ends nothing: the recount ends,
   and takes none of it. *Does not show:* that it finds what nobody thought of; the
   oracle shares the rule's words with the recount, though not its code.
-- **Planted bugs** (`scripts/mutants service`). 123 known mistakes put into a copy of
-  the host, the recount, the daemon or the messages, one at a time: 34, 51, 26 and
-  12. 27 of them came out of the attacks on the handshake and the recount: bugs
+- **Planted bugs** (`scripts/mutants service`). 145 known mistakes put into a copy of
+  the host, the recount, the daemon or the messages, one at a time: 41, 62, 30 and
+  12. 49 of them came out of the attacks on the handshake and the recount: bugs
   that passed every test there was, and the faults the fixes were for. *Shows:* the
-  tests above notice each: 123 of 123 on 2026-12-28. One run of 88 minutes caught
-  122. The last made a test read a store without end, which the script counts as no
-  verdict; that test has a time limit now, and catches it. *Does not show:* anything
-  about mistakes that are not on the list. Two of the service's are left off it
-  because no test could tell them from the original; the script says which, and why.
+  tests above notice each: 145 of 145 on 2026-12-28, in two parts. A run on 24
+  processors caught the first 83 and was stopped there; the other 62 were caught on
+  the virtax host, on 4 processors, in 35 minutes. Before the last 22 were added, one
+  run of the 123 took 88 minutes and caught 122: the last made a test read a store
+  without end, which the script counts as no verdict; that test has a time limit
+  now, and catches it. *Does not show:* anything about mistakes that are not on the
+  list, nor all 145 caught in one run on one machine. Two of the service's are left
+  off it because no test could tell them from the original; the script says which,
+  and why.
 - **On a cluster** (`scripts/experiments/7-share.sh`, `8-restart.sh`; virtax 0.1.22,
   one worker, run once each on 2026-12-27). *Shows:* two machines share files both
   ways through a shell: create, append, rename, truncate, remove, a 20 MB file from
