@@ -188,9 +188,10 @@ holds what the first run did.
 mark differs from that of the connection's hello, so it is refused and opens its own.
 Only a question that was already on its way at the capture still has the old mark.
 It is the parent's, and is done on the parent's branch if at all; the fork does not
-use the answer and asks for itself. A fork closes the parent's connection: in the
-hook after its start, before it says hello, or else at its next question, once
-that has tried a new connection. While it still has the parent's address the host
+use the answer and asks for itself. A fork closes the parent's connection: at its
+next look, if a call was waiting on it at the capture; else in the hook after its
+start, before it says hello, or at its next question, once that has tried a new
+connection. While it still has the parent's address the host
 may take that for the parent's own close. The parent then opens another connection
 and says hello again: one more knock, and nothing lost, since an operation keeps
 its session and its number. That is argued from how virtax carries connections
@@ -247,16 +248,17 @@ It counts again what the store promises. For every branch:
 
 A store that tells no branch at all is not sound: every volume has its main one.
 
-How far it reads is what the store itself tells. A history is read up to the lesser
-of its two tips and one page beyond at most, and a branch whose tip the store will
-not tell not past its first page. What a parent did after a cut is read up to the
-parent's lesser tip, the least the list tells of it, and one page beyond at most.
-A page of it whose records are not the next versions, each in its place, is told
-and ends that reading, and a record above the tip is not taken. A parent the list
-does not have is told; its fork is still held to it up to the cut, and its side is
-not read. A store on a real log tells one tip, lists a branch once and reads in
-order. The stores of the tests do not: two attacks found five that the recount read
-without end, or took a record from that was not the branch's.
+How far it reads is what the store itself tells. A history is read up to the least
+of its tips, the one the store tells when asked and each the list tells of it, and
+one page beyond at most; a branch whose tip the store will not tell, not past its
+first page. What a parent did after a cut is read up to that same least tip of the
+parent, and one page beyond at most. A page of it whose records are not the next
+versions, each in its place, is told and ends that reading, and a record above the
+tip is not taken, nor told. A parent the list does not have is told; its fork is
+still held to it up to the cut, and its side is not read. A store on a real log
+tells one tip, lists a branch once and reads in order. The stores of the tests do
+not: three attacks found six that the recount read without end, or took a record
+from that was not the branch's.
 
 And one promise of the service, which the store cannot see, because it looks for
 an id in one branch's history only: in the whole volume, one operation id is one
@@ -296,9 +298,10 @@ It does not show:
 - anything about a branch after its first gap or after a record beyond its tip, or
   about a branch whose tip the store will not tell: none of that one is counted;
 - that a store gives the same records each time it is asked. A parent's history is
-  read once for the parent and again for each fork, and what the store gives is
-  taken as it comes each time;
-- an end, on a store that tells the largest number as both tips of a branch and
+  read once for the parent and again for each branch cut from it, the one that
+  holds the volume's name among them. What the store gives is taken as it comes
+  each time, and a fault in it is told again by each reading that meets it;
+- an end, on a store that tells the largest number as every tip of a branch and
   gives records in order without end: by its own word that is its history;
 - anything the store's own code reads wrongly: it reads through that code;
 - that everything a program was told is in the log. The tests that compare a log
@@ -520,7 +523,7 @@ machine is on is in the log.
   fork, a second start and a wake recount sound, also where every copy is done
   before its parent; so do some four hundred batches on three branches at once. A
   store that will not read a branch or tell its tip, tells a tip of the largest
-  number in its list or when asked, lists a parent twice or not at all, gives the
+  number in its list or when asked, lists a branch twice or a parent not at all, gives the
   same page again, old records with one new one at their end, or a record above a
   parent's tip, or goes on past the tip it tells, ends nothing: the recount ends,
   and takes none of it. *Does not show:* that it finds what nobody thought of; the
@@ -532,8 +535,8 @@ machine is on is in the log.
   tests above notice each: 123 of 123 on 2026-12-28. One run of 88 minutes caught
   122. The last made a test read a store without end, which the script counts as no
   verdict; that test has a time limit now, and catches it. *Does not show:* anything
-  about mistakes that are not on the list. One of the service's is left off it
-  because no test could tell it from the original; the script says which, and why.
+  about mistakes that are not on the list. Two of the service's are left off it
+  because no test could tell them from the original; the script says which, and why.
 - **On a cluster** (`scripts/experiments/7-share.sh`, `8-restart.sh`; virtax 0.1.22,
   one worker, run once each on 2026-12-27). *Shows:* two machines share files both
   ways through a shell: create, append, rename, truncate, remove, a 20 MB file from
