@@ -161,7 +161,7 @@ impl Host {
     /// The whole log read again as `fools-host check` reads a copy of one; panics if it is not sound.
     pub fn recount(&self) -> fools_host::check::Report {
         let report = self.look(|store| fools_host::check::check(store).unwrap());
-        assert!(report.sound(), "the recount finds faults: {:#?}", report.faults);
+        assert!(report.sound(), "the recount finds {} faults: {:#?}", report.found(), report.faults);
         report
     }
 
