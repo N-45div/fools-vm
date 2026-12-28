@@ -377,8 +377,9 @@ machine is on is in the log.
   again, and nothing cuts a log short yet. On the cluster, from the moment the worker
   started it to its first connection, that took 2.2 to 2.5 s with 205 thousand
   commits (150 MB) and 3.7 to 10.6 s with 375 thousand (208 MB), the longer times
-  while machines wrote without rest. A daemon waits 30 s for the host; past that its
-  programs get `EIO`.
+  while machines wrote without rest. With the worker's own second or two before it
+  starts the service again, a writer was up to 12.8 s without the host. A daemon
+  waits 30 s for the host; past that its programs get `EIO`.
 - **Joining branches.** A fork's changes stay on its branch. Nothing brings them back
   to its parent, and no branch is ever removed.
 - **Speed over many files at once in one machine.** A daemon has one connection and
@@ -504,33 +505,45 @@ machine is on is in the log.
   0.1.23 the same day and every check passed again. After the upgrade and two
   changes of the service's image the log opened with 8273 commits and no torn end;
   its count before the upgrade was not written down, so that it lost none is not
-  shown. Both passed again on 2026-12-28 with the service as it is now.
+  shown. Under protocol 4 both passed every time they were run on 2026-12-28:
+  `7-share` twice, 12 checks, and `8-restart` four times, 6 checks and then 7,
+  since it also checks that the log was opened anew; the last of the one and the
+  last two of the other with the service as it is now. In the last the log held 425 thousand commits and the
+  writer was 7.1 s without the host. The service's image was changed twice that day,
+  and each time the log opened with every commit it had: 200,765, then 400,096.
 - **A fork on a cluster** (`scripts/experiments/9-fork.sh`; virtax 0.1.23, one
   worker, 2026-12-28). A machine appends numbered lines to a file through one open
   handle and is captured and forked in the middle of that, while a third machine
   writes before and after. Then `fools-host` is killed, an idle machine is forked,
   the fork's daemon is crashed, and a copy of the log is read by the recount. 47
-  checks. Run ten times. The first time the script misread the daemon's status and
-  11 checks could not be made; the nine runs after that passed all 47. *Shows:* the
-  fork is told its own id and is on a branch of its own, cut at the version its
-  memory had seen. Its file has every number once and in order: its parent's lines
-  up to the cut, then its own, and no line of the parent's after. Neither has what
-  the other or the third machine did after the capture. Both go on writing with no
-  failed write, each in a session the host gave it, all told the same volume name,
-  and no daemon counted a collision. After the kill the worker started the service
-  again, the volume had its name, the fork its branch and its cut, and both wrote on
-  with no error, the parent after 1.3 to 3.7 s without the host. The idle machine's
-  fork was cut at what the hello in the hook before its capture had told, and its
-  copy of the growing file stood still; its own first hello, in the hook after its
-  start, was answered at the first try in 12 to 21 ms. The fork's new daemon, with no
-  memory, was on the fork's branch. **A write under way at the capture** was met in five of the nine
-  runs: in one of five with a writer that rests 2 ms after each line, and in all four
-  with one that does not rest. Each time the fork sent it again in its parent's
-  session and the recount found it once on each side, as one operation. The log all
-  runs wrote to, the one from day 3, held 200,765 commits and 21 branches at the end,
-  and the recount found it sound each time. *Does not show:* two forks of one point,
-  a fork of a fork, a second start from one point, a hibernated fork, more than one
-  worker; the first three are tried in one process only.
+  checks. Run ten times under protocol 4: six with its first build, four with the
+  service as it is now. Eight runs passed all 47, the last five among them. Two
+  passed 46: the script looked for the restarted host's line 5 s after the kill,
+  and the host needed longer to read its log. The script waits for the line now.
+  *Shows:* the fork is told its own id and is on a branch of its own, cut at the
+  version its memory had seen. Its file has every number once and in order: its
+  parent's lines up to the cut, then its own, and no line of the parent's after.
+  Neither has what the other or the third machine did after the capture. Both go on
+  writing with no failed write, each in a session the host gave it, all told the
+  same volume name, and no daemon counted a collision. After the kill the worker
+  started the service again, the volume had its name, the fork its branch and its
+  cut, and both wrote on with no error, the parent after 4.3 to 12.8 s without the
+  host: most of that is the host reading its log, see "Not guaranteed". The idle
+  machine's fork was cut at what the hello in the hook before its capture had told,
+  and its copy of the growing file stood still; its own first hello, in the hook
+  after its start, was answered at the first try in 6 to 302 ms. The fork's new
+  daemon, with no memory, was on the fork's branch. **A write under way at the
+  capture** was met in six of the ten runs: in two of five with a writer that rests
+  2 ms after each line, and in four of five with one that does not rest. Each time
+  the fork sent it again in its parent's session and the recount found it once on
+  each side, as one operation. The log all runs wrote to, the one from day 3, grew
+  from 205 to 425 thousand commits and from 24 to 43 branches, and the recount found
+  it sound each time, the last four times by its rule as it is now. Under protocol
+  3 the script had been run ten times before: the first misread the daemon's status
+  and 11 checks could not be made, the nine after passed all 47. *Does not show:*
+  two forks of one point, a fork of a fork, a second start from one point, a
+  hibernated fork, more than one worker; the first three are tried in one process
+  only.
 
 A machine's command can start before the mount is there. What it writes to the
 mount's path then goes to the machine's own disk; wait for the mount first (see

@@ -183,6 +183,8 @@ mutant fork-cut-at-the-parents-tip committer.rs \
     'let cut = Version { branch: was.branch, seq: seen };' \
     'let cut = Version { branch: was.branch, seq: end };'
 
+# The machine is who its memory was last told it is, and not who the worker says: a fork is then
+# its parent. virtax's own init had this until 0.1.22 (its issue 2352).
 mutant identity-from-the-hello server.rs \
     'let (tip, said) = volume.hello(' \
     'let who = was.as_ref().map_or(who.clone(), |was| fools_proto::wire::Who { id: was.machine.clone(), ..who.clone() });

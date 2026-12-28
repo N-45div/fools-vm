@@ -45,7 +45,8 @@ check "two reads a count the writer has reached" "yes" "$([ "$((10#$read))" -ge 
 
 for it in "$one" "$two"; do
     say "machine $it: the events say when the host was lost and that it attached again"
-    vx machine call "$it" fools-guest /fools.guest.Daemon/Events </dev/null 2>&1 | jq -r '.text // .' 2>/dev/null | grep -E 'attached|host-lost|gave-up|host-refuses'
+    # The answer is printed as it came, a protobuf message and no JSON: the lines are in it as they are.
+    vx machine call "$it" fools-guest /fools.guest.Daemon/Events </dev/null 2>&1 | grep -aE 'attached|host-lost|gave-up|host-refuses'
 done
 vx machine stop "$one" --wait >/dev/null 2>&1 </dev/null
 inside "$two" rm -r "$at"
