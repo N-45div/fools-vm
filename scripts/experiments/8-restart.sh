@@ -30,6 +30,7 @@ say "the host service, process $old, is killed at count $before of the writer"
 kill -9 "$old"
 for _ in $(seq 150); do new=$(serving); [ -n "$new" ] && [ "$new" != "$old" ] && break; sleep 0.2; done
 check "the worker started it again" "another process" "$([ -n "$new" ] && [ "$new" != "$old" ] && echo "another process" || echo "process [$new]")"
+check "it opened its log anew" 1 "$(opened "$lines")"
 sleep 5
 after=$(count_of "$one")
 say "the writer in $one: count $before before, $after after"

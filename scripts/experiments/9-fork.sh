@@ -103,8 +103,8 @@ say "the host service, process $old, is killed"
 kill -9 "$old"
 for _ in $(seq 150); do new=$(serving); [ -n "$new" ] && [ "$new" != "$old" ] && break; sleep 0.2; done
 check "the worker started it again" "another process" "$([ -n "$new" ] && [ "$new" != "$old" ] && echo "another process" || echo "process [$new]")"
+check "it opened its log anew" 1 "$(opened "$logged")"
 sleep 5
-check "it opened its log anew" 1 "$(tail -n "+$((logged + 1))" "$hostlog" | grep -c '^fools-host serves ')"
 check "the volume has the name it had" "$volume $volume" "$(told "$one" id) $(told "$f" id)"
 check "the fork is on its branch as before" "$branch" "$(told "$f" branch)"
 check "the parent is on the main branch as before" 0 "$(told "$one" branch)"

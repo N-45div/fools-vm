@@ -12,6 +12,14 @@ die() { echo "FAILED: $*" >&2; exit 1; }
 id_of() { jq -er .id || die "no id in the answer"; }
 inside() { local m=$1; shift; vx machine exec --no-terminal --timeout 60s "$m" -- "$@" </dev/null; }
 
+# How often the host service has opened its log since its own log had LINES lines; waits up to a
+# minute for the first time. It reads its whole log before it serves, the longer the log the longer.
+opened() { # LINES
+    local n=0
+    for _ in $(seq 300); do n=$(tail -n "+$(($1 + 1))" "$hostlog" | grep -ac '^fools-host serves '); [ "$n" -gt 0 ] && break; sleep 0.2; done
+    echo "$n"
+}
+
 crash() { vx machine call "$1" fools-guest /fools.guest.Daemon/Crash </dev/null 2>&1 | tail -1; }
 
 clean() {
