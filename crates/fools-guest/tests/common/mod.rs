@@ -14,7 +14,7 @@ use fools_store::{BranchId, BranchInfo, LogStore, Record, Store};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, UnixListener};
@@ -92,6 +92,14 @@ pub fn address(n: u8) -> IpAddr {
     IpAddr::from([127, 0, 0, n])
 }
 
+/// An address for a host that no other host of this process has. A host that is stopped keeps its port for
+/// when it serves again, and at an address of its own no other host is given that port meanwhile.
+fn own_address() -> IpAddr {
+    static HOSTS: AtomicU16 = AtomicU16::new(1);
+    let [high, low] = HOSTS.fetch_add(1, Ordering::Relaxed).to_be_bytes();
+    IpAddr::from([127, 1, high, low])
+}
+
 impl Host {
     /// A new volume, and machines `mch_2` to `mch_250` at their addresses.
     pub fn start(tag: &str) -> Self {
@@ -99,7 +107,7 @@ impl Host {
         for n in 2..=250 {
             machines.place(address(n), &format!("mch_{n}"), None);
         }
-        let mut host = Self { at: SocketAddr::from(([127, 0, 0, 1], 0)), machines, dir: Scratch::new(tag), running: None };
+        let mut host = Self { at: SocketAddr::new(own_address(), 0), machines, dir: Scratch::new(tag), running: None };
         host.resume();
         host
     }

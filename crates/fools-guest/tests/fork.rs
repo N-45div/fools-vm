@@ -972,14 +972,16 @@ struct Book {
     places: HashMap<u8, (BranchId, Option<Version>)>,
     /// The run that began operations in each session: one run, one memory, and none other.
     owners: HashMap<u128, usize>,
-    /// How many forks had an operation in flight, and how many of these had seen it unknowingly.
+    /// How many forks had an operation in flight, and how many of these had seen it unknowingly. A fork that
+    /// is started a second time from its point is counted once.
     in_flight: usize,
     inherited: usize,
 }
 
 impl Book {
     /// Lets a machine do an operation, a new one or one that was in flight in a session, and notes what it was told.
-    fn does(book: &Mutex<Self>, machine: &Machine, in_flight: Option<(u128, u64)>, op: Op) {
+    /// Returns whether it was one in flight that the machine's branch had from before its cut.
+    fn does(book: &Mutex<Self>, machine: &Machine, in_flight: Option<(u128, u64)>, op: Op) -> bool {
         let client = &machine.client;
         let counter = in_flight.map(|(_, counter)| counter);
         let done = match in_flight {
@@ -990,9 +992,7 @@ impl Book {
         let mut book = book.lock().unwrap();
         let place = book.places[&machine.n];
         assert_eq!((attached(client).branch, attached(client).origin), place, "machine {}", machine.n);
-        if let (Some(_), Ok(done), (_, Some(cut))) = (counter, &done, place) {
-            book.inherited += usize::from(done.seq <= cut.seq);
-        }
+        let inherited = matches!((counter, &done, place), (Some(_), Ok(done), (_, Some(cut))) if done.seq <= cut.seq);
         assert_eq!(client.collisions(), 0, "machine {}", machine.n);
         // What it began itself is in its own session, which it has by now: no machine here has more than one thread.
         let id = (place.0, in_flight.map_or_else(|| own(client), |(session, _)| session), client.counter());
@@ -1017,6 +1017,7 @@ impl Book {
             }
             Entry::Occupied(before) => panic!("{id:?} was used twice: {:?}, then {said:?}", before.get()),
         }
+        inherited
     }
 
     /// Starts machine `n` from a point, and lets its thread go on that was waiting for an answer. If the
@@ -1030,16 +1031,22 @@ impl Book {
         assert_eq!(greeted.who.id, format!("mch_{n}"));
         assert_eq!(greeted.origin, cut, "machine {n} of {}", from.n);
         assert!(cut.is_some() || greeted.branch == MAIN, "machine {n} of {}, which was never told who it is", from.n);
-        {
+        let first = {
             let mut book = book.lock().unwrap();
             // A second run goes on on the first one's branch.
             let place = (greeted.branch, greeted.origin);
             let before = book.places.insert(n, place);
             assert!(before.is_none_or(|before| before == place), "machine {n} again: {before:?}, now {place:?}");
-            book.in_flight += usize::from(from.in_flight.is_some());
-        }
+            before.is_none()
+        };
         if let Some((session, counter, op)) = &from.in_flight {
-            Self::does(book, &machine, Some((*session, *counter)), op.clone());
+            let inherited = Self::does(book, &machine, Some((*session, *counter)), op.clone());
+            // A second run sends the same operation again: one fork, one operation in flight.
+            if first {
+                let mut book = book.lock().unwrap();
+                book.in_flight += 1;
+                book.inherited += usize::from(inherited);
+            }
         }
         machine
     }
