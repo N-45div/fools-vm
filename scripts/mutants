@@ -498,8 +498,23 @@ mutant recount-passes-a-tip-the-store-will-not-tell check.rs \
 
 # A parent's side is read up to the tip the store tells when asked, also where its list tells a lesser.
 mutant recount-reads-a-parents-side-up-to-the-tip-the-store-tells check.rs \
-    'let tip = asked.min(told);' \
-    'let tip = asked;'
+    '|&told| asked.min(told));' \
+    '|_| asked);'
+
+# Of a branch that the list tells twice, the tip of its last entry is taken, not the least.
+mutant recount-takes-the-last-tip-the-list-tells-of-a-branch check.rs \
+    '.and_modify(|tip| *tip = (*tip).min(info.tip))' \
+    '.and_modify(|tip| *tip = info.tip)'
+
+# A fork whose parent is not in the list is not held to that parent up to its cut.
+mutant recount-does-not-compare-with-a-parent-that-is-not-in-the-list check.rs \
+    'told.map_or(asked.min(from.seq),' \
+    'told.map_or(0,'
+
+# Nor to the tip the store tells of that parent: a cut above it passes.
+mutant recount-accepts-a-cut-above-the-tip-of-a-parent-that-is-not-in-the-list check.rs \
+    'told.map_or(asked.min(from.seq),' \
+    'told.map_or(from.seq,'
 
 # A parent that is not in the list of branches is taken for one, with nothing but that tip to end its side.
 mutant recount-takes-a-parent-that-is-not-in-the-list check.rs \
@@ -508,8 +523,24 @@ mutant recount-takes-a-parent-that-is-not-in-the-list check.rs \
 
 # A page of a parent's side that does not go on from the last one is asked for again, for ever.
 mutant recount-asks-again-for-a-parents-page-that-does-not-go-on check.rs \
-    'if last.seq <= after {' \
-    'if false {'
+    '.find(|(record, nth)| record.seq.checked_sub(after) != Some(*nth))' \
+    '.find(|_| false)'
+
+# Only the last record of a parent's page is looked at, and only whether it is past what was asked for: a page
+# of old records with one new one at its end goes on by one version a time, without end.
+mutant recount-holds-only-the-last-record-of-a-parents-page check.rs \
+    '.find(|(record, nth)| record.seq.checked_sub(after) != Some(*nth))' \
+    '.find(|(record, nth)| *nth == page.len() as u64 && record.seq <= after)'
+
+# A record on a parent's side above the parent's tip is taken for the parent's.
+mutant recount-takes-a-record-above-its-parents-tip check.rs \
+    '.take_while(|record| record.seq <= tip)' \
+    '.take_while(|_| true)'
+
+# A page of a parent's side held to its place with numbers that run over at the largest one.
+mutant recount-runs-over-at-the-largest-number-on-a-parents-side check.rs \
+    'record.seq.checked_sub(after) != Some(*nth))' \
+    'record.seq != after + *nth)'
 
 # A store that tells no branch at all is sound.
 mutant recount-says-sound-of-no-branch check.rs \
@@ -645,13 +676,13 @@ mutant recount-compares-the-branch-of-the-name check.rs \
 
 # What a fork does again of its parent's side beyond the first page is not counted as on both.
 mutant recount-reads-one-page-of-the-parents-side check.rs \
-    'after = last.seq.max(after + 1);' \
+    'after = last.seq;' \
     'after = last.seq.max(tip);'
 
 # The first record of each later page of the parent's side is skipped.
 mutant recount-skips-the-first-of-each-later-parents-page check.rs \
-    'after = last.seq.max(after + 1);' \
-    'after = last.seq.max(after + 1) + 1;'
+    'after = last.seq;' \
+    'after = last.seq.saturating_add(1);'
 
 # A cut told more than a page above its parent's tip ends the recount in the store's error.
 mutant recount-asks-the-parent-above-its-tip check.rs \
@@ -793,9 +824,9 @@ mutant seen-not-raised-by-a-commit client.rs \
                 *kept'
 
 mutant seen-not-raised-by-a-hello client.rs \
-    'self.seen.fetch_max(answer.seq, Ordering::Relaxed);
-                self.lost' \
-    'self.lost'
+    '// After `was`: see above.
+                self.seen.fetch_max(answer.seq, Ordering::Relaxed);' \
+    '// After `was`: see above.'
 
 # A hello that named its session takes whatever session the answer has for its own.
 mutant session-taken-from-any-hello client.rs \
