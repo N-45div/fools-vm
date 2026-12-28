@@ -5,13 +5,17 @@
 //! Six things make this safe, and all happen under the one lock on the
 //! connection:
 //!
-//! * A connection begins with a knock and a hello, and is never used again once
-//!   the memory it was opened in was carried on from a point: a fork must
-//!   introduce itself anew. The hello gives back the word the host answered the
-//!   knock with, which shows the host that its caller is still there: see
-//!   `fools_proto::wire`. A copy closes the connection it leaves. While it still
-//!   has its parent's address the host may take that for the parent's close; the
-//!   parent then opens another, with one more knock and hello, and loses nothing.
+//! * A connection begins with a knock and a hello, and nothing new is asked on it
+//!   once the daemon has seen that its memory was carried on from a point: a fork
+//!   must introduce itself anew. What was being sent at the capture, a hello among
+//!   it, a copy may still send on it, up to its next look at the page. The hello
+//!   gives back the word the host answered the knock with, which shows the host
+//!   that its caller is still there: see `fools_proto::wire`. A copy closes the
+//!   connection it holds: in the hook after its start, before it says hello, or
+//!   else at its next question, once that has tried a new connection. While it
+//!   still has its parent's address the host may take that for the parent's
+//!   close; the parent then opens another, with one more knock and hello, and
+//!   loses nothing.
 //! * An operation keeps its number however often it is sent, so the host does it
 //!   once.
 //! * The session that an operation's number counts in is given by the host and
@@ -205,7 +209,9 @@ impl Client {
 
     /// What a capture of this machine and a start from that point make: a daemon with a
     /// copy of this one's memory. For tests, which have no machine to capture. The
-    /// connection is not copied: in a fork it is of no use, and never used again.
+    /// connection is not copied: a fork asks nothing new on it. What a real copy may still end on
+    /// it, a hello that was being said at the capture, the tests make happen in one daemon whose
+    /// page changes.
     #[doc(hidden)]
     pub fn carried_on(&self, options: Options, sequence: impl Fn() -> u64 + Send + Sync + 'static, events: Arc<Events>) -> Self {
         Self {
@@ -444,12 +450,16 @@ impl Client {
     /// Opens a connection and introduces this daemon, for `session` or, with none, for one the
     /// host gives. Not after `until`, if that is given. Call with `link` locked.
     ///
-    /// `seen` is raised first and `was` set after. A capture between the two copies a
-    /// thread that stands between them, and the copy sets `was` as well before it lets
-    /// `link` go, so no hello is ever said from there. And if one were, it would be true:
-    /// `was` changes its branch only at a fork's first hello. The new branch was cut at the
-    /// `seen` that was sent, so that `seen` is a version of both branches, however long the new
-    /// one is by then: another start from the same point may have written to it already.
+    /// `was` is set first and `seen` raised after, so that at every instant `seen` is a version
+    /// of the branch `was` names, and one this memory was told. In between, `was` names the
+    /// branch of the answer and `seen` is still what the hello said. Where the answer put this
+    /// memory on another branch, that is true: a fork's branch was cut at the `seen` its first
+    /// hello said, and a memory that was told nothing said 0, the beginning of every branch.
+    /// The other way round it would not be. The answer's version is the new branch's tip, and
+    /// another start from the same point may have made that branch longer than its cut: no
+    /// version of the old branch. A capture between the two copies a thread that stands
+    /// between them, and the copy raises `seen` as well before it lets `link` go, so no hello
+    /// is said from there; but it does not rest on that.
     ///
     /// What is kept of the answer is kept with the sequence the hello was said under, not the
     /// one of the moment it is stored. A copy made in between stores the same, and the
@@ -479,7 +489,6 @@ impl Client {
         let answer = link.ask(sequence, hello, left(ANSWER), go_on)?;
         match answer.body {
             Ok(Reply::Hello(attached)) => {
-                self.seen.fetch_max(answer.seq, Ordering::Relaxed);
                 self.lost.store(false, Ordering::Relaxed);
                 let mut own = locked(&self.own);
                 own.was = Some(Was { volume: attached.volume, machine: attached.who.id.clone(), branch: attached.branch, mark: sequence });
@@ -487,6 +496,8 @@ impl Client {
                     own.session = Some((attached.session, sequence));
                 }
                 drop(own);
+                // After `was`: see above.
+                self.seen.fetch_max(answer.seq, Ordering::Relaxed);
                 let given = if session.is_none() { " (new)" } else { "" };
                 self.events
                     .add("attached", format!("{} session={:032x}{given} tip={} mark={sequence}", told(&attached), attached.session, answer.seq));
