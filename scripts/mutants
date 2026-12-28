@@ -191,8 +191,32 @@ mutant no-mark-check server.rs \
     '_ if ask.mark != hello.mark =>' \
     '_ if false =>'
 
-# A hello of a memory that was not carried on since it was told who it is, held up until its machine
-# was gone and another had its address.
+# A hello is taken whatever word it gives: also one that a machine sent with its knock and left behind.
+mutant hello-taken-without-the-word-of-its-knock server.rs \
+    'if given != word {' \
+    'if false {'
+
+# Every connection is given the same word, so the word of one opens another.
+mutant same-word-for-every-connection server.rs \
+    'let word = random()?;' \
+    'let word = 7;'
+
+# The worker is asked again when the hello is read, and that answer is taken: it may name
+# whoever got the address after the caller heard its word.
+mutant worker-asked-when-the-hello-is-read server.rs \
+    '    if hello.mark != knock.mark {' \
+    '    let who = match timeout(WHO, worker.who_is(peer.ip())).await {
+        Ok(Ok(later)) => later,
+        _ => who,
+    };
+    if hello.mark != knock.mark {'
+
+# The hello of a copy of the memory that knocked is taken on the connection of the other.
+mutant hello-under-another-mark-than-its-knock server.rs \
+    'if hello.mark != knock.mark {' \
+    'if false {'
+
+# A memory that was told under this very mark that it is one machine, and calls from another's address.
 mutant word-of-a-machine-that-is-gone-makes-a-branch committer.rs \
     'if mark == was.mark {' \
     'if false {'
@@ -407,7 +431,7 @@ mutant answer-to-the-parent-used link.rs \
 
 # The look at the page while a hello waits: a copy made meanwhile takes the answer its parent's hello was given.
 mutant copy-takes-the-answer-to-a-hello client.rs \
-    'hello, left(ANSWER), || (self.sequence)() == sequence)?;' \
+    'hello, left(ANSWER), go_on)?;' \
     'hello, left(ANSWER), || true)?;'
 
 # What a hello was answered kept under the sequence of the moment it is kept, not the one it was said under.
@@ -490,6 +514,10 @@ mutant hello-in-a-hook-connects-for-longer-than-it-was-given client.rs \
     'Link::open(self.options.host, self.options.local, left(CONNECT))' \
     'Link::open(self.options.host, self.options.local, CONNECT)'
 
+mutant knock-in-a-hook-waits-longer-than-it-was-given client.rs \
+    'Question::Knock, left(ANSWER),' \
+    'Question::Knock, ANSWER,'
+
 mutant hello-in-a-hook-waits-longer-than-it-was-given client.rs \
     'hello, left(ANSWER),' \
     'hello, ANSWER,'
@@ -541,6 +569,19 @@ mutant attached-volume-cut-to-64-bits codec.rs \
 mutant attached-session-cut-to-64-bits codec.rs \
     'out.u128(*session);' \
     'out.u128(u128::from(*session as u64));'
+
+# What protocol 4 added: the word a knock is answered with, and its way back in the hello.
+mutant word-cut-to-64-bits codec.rs \
+    'out.u8(12);
+                out.u128(*word);' \
+    'out.u8(12);
+                out.u128(u128::from(*word as u64));'
+
+mutant hello-word-cut-to-64-bits codec.rs \
+    'out.u8(6);
+                out.u128(*word);' \
+    'out.u8(6);
+                out.u128(u128::from(*word as u64));'
 
 # ---- running them ----
 
