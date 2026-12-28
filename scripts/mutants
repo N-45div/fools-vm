@@ -321,45 +321,109 @@ mutant recount-misses-an-operation-done-twice check.rs \
     'if let Some(first) = versions.insert(record.id, record.seq).filter(|_| false) {'
 
 mutant recount-does-not-compare-a-fork-with-its-parent check.rs \
-    'if let Some(at) = (0..shared).find(|&at| theirs.get(at) != Some(&page[at])) {' \
-    'if let Some(at) = (0..shared).find(|&at| theirs.get(at).is_none() && page.is_empty()) {'
+    'theirs.get(at) != Some(&page[at])' \
+    'theirs.get(at).is_none() && page.is_empty()'
+
+# A lying store changes only the time, or only the id, of a record at or below the cut.
+mutant recount-compares-the-inherited-part-by-operation-only check.rs \
+    'theirs.get(at) != Some(&page[at])' \
+    'theirs.get(at).map(|theirs| &theirs.op) != Some(&page[at].op)'
+
+# A fork cut at PAGE + 2 with a lie at version PAGE.
+mutant recount-does-not-compare-the-last-record-of-a-page check.rs \
+    '.min(page.len())' \
+    '.min(page.len() - 1)'
 
 mutant recount-reads-the-first-page-only check.rs \
-    "'pages: while after < info.tip {" \
-    "'pages: while after < info.tip.min(PAGE as u64) {"
+    "'pages: loop {" \
+    "'pages: while after < PAGE as u64 {"
 
 mutant recount-accepts-a-cut-its-parent-never-reached check.rs \
     'if from.seq > tip {' \
     'if from.seq > tip && from.seq == 0 {'
+
+mutant recount-accepts-a-branch-that-is-its-own-parent check.rs \
+    'from.branch >= info.id' \
+    'from.branch > info.id'
 
 mutant recount-accepts-two-branches-of-one-machine check.rs \
     'if let Some(first) = keys.insert(key, info.id) {' \
     'if let Some(first) = keys.insert(key, info.id).filter(|_| false) {'
 
 mutant recount-accepts-a-history-that-ends-early check.rs \
-    'if page.is_empty() {
-            faults.add(' \
-    'if page.is_empty() {
-            break;
-        }
-        if false {
-            faults.add('
+    'if after < info.tip {' \
+    'if after < info.tip && after == u64::MAX {'
+
+# A record after the tip, or a tip told below the last record, passes and is counted.
+mutant recount-counts-what-is-beyond-the-tip check.rs \
+    'if record.seq > info.tip {' \
+    'if record.seq > info.tip && record.seq == 0 {'
+
+# What the store will not read, as of a branch or a parent it does not know, is not told.
+mutant recount-does-not-tell-what-the-store-will-not-read check.rs \
+    'self.add(format!("the store will not read {}: {error}", what()));' \
+    'let _ = (what, error);'
+
+# A store that tells a tip of u64::MAX makes the count of commits overflow.
+mutant recount-counts-the-tip-told check.rs \
+    'own: owned,' \
+    'own: info.tip.saturating_sub(cut),'
 
 # The one promise of the service the store cannot see: one id, one operation, in the
 # whole volume.
 mutant recount-does-not-compare-an-id-across-branches check.rs \
-    'if first.print != mine {' \
-    'if first.print != mine && false {'
+    'if !one_operation {' \
+    'if !one_operation && false {'
 
 # Two forks of one point, or a grandchild and the main branch, under one id pass.
 mutant recount-compares-a-fork-with-its-parent-only check.rs \
-    'if first.print != mine {' \
-    'if first.print != mine && info.parent.is_some_and(|from| from.branch == first.branch) {'
+    'if !one_operation {' \
+    'if !one_operation && info.parent.is_some_and(|from| from.branch == first.branch) {'
 
 # An append sent again that lands elsewhere is taken for another operation.
 mutant recount-prints-what-the-host-fills-in check.rs \
     'let op = plain(op);' \
     'let op = op.clone();'
+
+# Two truncates to two sizes under one id pass.
+mutant recount-prints-a-truncate-without-its-size check.rs \
+    'Op::Truncate { ino, size } => (3u8, ino, size)' \
+    'Op::Truncate { ino, .. } => (3u8, ino)'
+
+# An rmdir and an unlink of one name under one id pass.
+mutant recount-gives-an-rmdir-the-tag-of-an-unlink check.rs \
+    '(5u8, parent, name)' \
+    '(4u8, parent, name)'
+
+# Two renames to two new names under one id pass.
+mutant recount-prints-a-rename-without-its-new-name check.rs \
+    'Op::Rename { parent, name, new_parent, new_name } => (6u8, parent, name, new_parent, new_name)' \
+    'Op::Rename { parent, name, new_parent, .. } => (6u8, parent, name, new_parent)'
+
+# An append on one side and a write at an offset that is not the end on the other pass.
+mutant recount-takes-an-end-on-one-side-for-an-end-on-both check.rs \
+    '(at_end(at, one.offset) && at_end(other_at, other.offset))' \
+    '(at_end(at, one.offset) || at_end(other_at, other.offset))'
+
+# Where the file ends after the record, not before it: an append that lands elsewhere is a fault.
+mutant recount-asks-where-the-file-ends-after-the-record check.rs \
+    'at.seq.checked_sub(1)' \
+    'Some(at.seq)'
+
+# "Now" on one side and another time the machine named on the other pass.
+mutant recount-takes-a-time-of-one-side-for-now check.rs \
+    '(mine == one.time_ns && theirs == other.time_ns)' \
+    '(mine == one.time_ns || theirs == other.time_ns)'
+
+# Two times the machine named under one id pass.
+mutant recount-does-not-compare-the-times-named check.rs \
+    '(Some(mine), Some(theirs)) => mine == theirs ||' \
+    '(Some(mine), Some(theirs)) => true ||'
+
+# A time on one side and none on the other under one id pass.
+mutant recount-takes-a-time-and-none-for-one check.rs \
+    '_ => mine == theirs,' \
+    '_ => true,'
 
 # The fault tells the place where the id was first seen as where it is now, and the other way.
 mutant recount-tells-the-two-versions-swapped check.rs \
@@ -375,6 +439,11 @@ mutant recount-compares-the-branch-of-the-name check.rs \
 mutant recount-reads-one-page-of-the-parents-side check.rs \
     'after = last.seq.max(after + 1);' \
     'after = last.seq.max(tip);'
+
+# The first record of each later page of the parent's side is skipped.
+mutant recount-skips-the-first-of-each-later-parents-page check.rs \
+    'after = last.seq.max(after + 1);' \
+    'after = last.seq.max(after + 1) + 1;'
 
 # A cut told more than a page above its parent's tip ends the recount in the store's error.
 mutant recount-asks-the-parent-above-its-tip check.rs \
