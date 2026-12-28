@@ -25,7 +25,11 @@
 # - a connection that has ended never reported to the committer (the server not
 #   sending `Job::Gone`): nobody can send on a connection that has ended, and the
 #   next hello of its machine replaces it. The committer not dropping one that is
-#   reported is planted below.
+#   reported is planted below;
+# - `seen` raised before `was` is set when a hello is answered (`fn hello` of the
+#   daemon): both are written with the connection's lock held, a capture between
+#   them carries the thread through both before any hello is said, and no test
+#   reads the two in between.
 set -uo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
@@ -505,6 +509,11 @@ mutant recount-reads-a-parents-side-up-to-the-tip-the-store-tells check.rs \
 mutant recount-takes-the-last-tip-the-list-tells-of-a-branch check.rs \
     '.and_modify(|tip| *tip = (*tip).min(info.tip))' \
     '.and_modify(|tip| *tip = info.tip)'
+
+# A branch that the list tells twice is read, for each entry, up to that entry's own tip.
+mutant recount-reads-a-branch-told-twice-up-to-each-entrys-tip check.rs \
+    '.map_or(most, |&least| most.min(least));' \
+    '.map_or(most, |_| most);'
 
 # A fork whose parent is not in the list is not held to that parent up to its cut.
 mutant recount-does-not-compare-with-a-parent-that-is-not-in-the-list check.rs \
