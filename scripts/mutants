@@ -309,6 +309,40 @@ mutant filled-in-time-taken-for-a-collision committer.rs \
     'filled(one.asked.clone(), one.fill, record.time_ns, store, before)' \
     'filled(one.asked.clone(), Fill { atime: false, mtime: false, ..one.fill }, record.time_ns, store, before)'
 
+# The host waits for the worker as long as for a caller: longer than a daemon waits for one
+# answer, so the daemon gives the connection up where it would have been told to ask again.
+mutant worker-waited-for-as-long-as-a-caller server.rs \
+    'timeout(WHO, worker.who_is(peer.ip()))' \
+    'timeout(PROMPT, worker.who_is(peer.ip()))'
+
+# A word that is counted, or half of it, can be given back by one who never heard it.
+mutant word-counted-not-drawn server.rs \
+    'let word = random()?;' \
+    'let word = u128::from(conn);'
+
+mutant word-of-eight-random-bytes volume.rs \
+    'read_exact(&mut bytes)?;' \
+    'read_exact(&mut bytes[..8])?;'
+
+mutant word-compared-by-its-low-half server.rs \
+    'if given != word {' \
+    'if given as u64 != word as u64 {'
+
+# A hello that cannot be read is refused under the knock's number: the daemon, which asked
+# its second question, takes the connection for broken and asks again until its patience ends.
+mutant unreadable-hello-refused-under-the-knocks-number server.rs \
+    'Some(Err(why)) => return refuse(&mut stream, 0, Refusal::Protocol(why)).await,
+    };
+    let Question::Hello' \
+    'Some(Err(why)) => return refuse(&mut stream, knock.n, Refusal::Protocol(why)).await,
+    };
+    let Question::Hello'
+
+# Something else than a hello after a knock is refused as what the daemon may ask again.
+mutant no-hello-second-refused-as-unplaced server.rs \
+    'Refusal::Protocol("the second question is not a hello".into())' \
+    'Refusal::Unplaced("the second question is not a hello".into())'
+
 # ---- the service: the recount of a log (`fools-host check`) ----
 # A checker that cannot find a fault proves nothing by finding none.
 
@@ -351,13 +385,43 @@ mutant recount-accepts-two-branches-of-one-machine check.rs \
     'if let Some(first) = keys.insert(key, info.id).filter(|_| false) {'
 
 mutant recount-accepts-a-history-that-ends-early check.rs \
-    'if after < info.tip {' \
-    'if after < info.tip && after == u64::MAX {'
+    'if after < most {' \
+    'if after < most && after == u64::MAX {'
 
 # A record after the tip, or a tip told below the last record, passes and is counted.
 mutant recount-counts-what-is-beyond-the-tip check.rs \
-    'if record.seq > info.tip {' \
-    'if record.seq > info.tip && record.seq == 0 {'
+    'if record.seq > most {' \
+    'if record.seq > most && record.seq == 0 {'
+
+# A tip told one way in the list of branches and another when the store is asked passes.
+mutant recount-does-not-tell-two-tips check.rs \
+    'Ok(tip) if tip != info.tip => {' \
+    'Ok(tip) if tip != info.tip && false => {'
+
+# A store whose list tells a tip of the largest number, and whose history never ends, is read for ever.
+mutant recount-reads-up-to-the-tip-in-the-list check.rs \
+    'tip.min(info.tip)' \
+    'info.tip'
+
+# A store that tells no branch at all is sound.
+mutant recount-says-sound-of-no-branch check.rs \
+    'if branches.is_empty() {' \
+    'if false {'
+
+# A fork told as cut above its own tip passes, where its parent has that version.
+mutant recount-accepts-a-cut-above-its-own-tip check.rs \
+    'if cut > info.tip {' \
+    'if false {'
+
+# A second branch with neither a key nor a parent passes for a main branch.
+mutant recount-accepts-a-second-branch-without-key-or-parent check.rs \
+    '(None, None) if info.id == BranchId::MAIN => {}' \
+    '(None, None) => {}'
+
+# At most eight faults are told in all, not of each branch.
+mutant recount-tells-at-most-eight-faults-in-all check.rs \
+    'if self.told < MOST {' \
+    'if self.all.len() < MOST {'
 
 # What the store will not read, as of a branch or a parent it does not know, is not told.
 mutant recount-does-not-tell-what-the-store-will-not-read check.rs \
@@ -400,10 +464,46 @@ mutant recount-prints-a-rename-without-its-new-name check.rs \
     'Op::Rename { parent, name, new_parent, new_name } => (6u8, parent, name, new_parent, new_name)' \
     'Op::Rename { parent, name, new_parent, .. } => (6u8, parent, name, new_parent)'
 
+# Two operations under one id that differ in one file, directory or mode alone pass.
+mutant recount-prints-a-rename-without-its-new-directory check.rs \
+    'Op::Rename { parent, name, new_parent, new_name } => (6u8, parent, name, new_parent, new_name)' \
+    'Op::Rename { parent, name, new_name, .. } => (6u8, parent, name, new_name)'
+
+mutant recount-prints-a-setattr-without-its-file check.rs \
+    'Op::SetAttr { ino, mode, atime_ns, mtime_ns } => (7u8, ino, mode, atime_ns, mtime_ns)' \
+    'Op::SetAttr { mode, atime_ns, mtime_ns, .. } => (7u8, mode, atime_ns, mtime_ns)'
+
+mutant recount-prints-a-create-without-its-mode check.rs \
+    'Op::Create { parent, name, mode } => (0u8, parent, name, mode)' \
+    'Op::Create { parent, name, .. } => (0u8, parent, name)'
+
+mutant recount-prints-a-mkdir-without-its-directory check.rs \
+    'Op::Mkdir { parent, name, mode } => (1u8, parent, name, mode)' \
+    'Op::Mkdir { name, mode, .. } => (1u8, name, mode)'
+
+mutant recount-prints-a-truncate-without-its-file check.rs \
+    'Op::Truncate { ino, size } => (3u8, ino, size)' \
+    'Op::Truncate { size, .. } => (3u8, size)'
+
+mutant recount-prints-an-unlink-without-its-directory check.rs \
+    'Op::Unlink { parent, name } => (4u8, parent, name)' \
+    'Op::Unlink { name, .. } => (4u8, name)'
+
 # An append on one side and a write at an offset that is not the end on the other pass.
 mutant recount-takes-an-end-on-one-side-for-an-end-on-both check.rs \
-    '(at_end(at, one.offset) && at_end(other_at, other.offset))' \
-    '(at_end(at, one.offset) || at_end(other_at, other.offset))'
+    'self.end.unwrap_or_else(|| at_end(self.first, self.offset)) && at_end(at, filled.offset)' \
+    'self.end.unwrap_or_else(|| at_end(self.first, self.offset)) || at_end(at, filled.offset)'
+
+# A write beyond its file's end is taken for an append: two such, at two offsets, pass.
+mutant recount-takes-a-write-past-the-end-for-an-append check.rs \
+    'is_ok_and(|attr| attr.size == offset)' \
+    'is_ok_and(|attr| attr.size <= offset)'
+
+# Each record is held to the first of its number alone: of three, the second and the third
+# may be what no one question gives.
+mutant recount-holds-each-record-to-the-first-alone check.rs \
+    'left.inspect(|left| self.could = *left).is_some()' \
+    'left.is_some()'
 
 # Where the file ends after the record, not before it: an append that lands elsewhere is a fault.
 mutant recount-asks-where-the-file-ends-after-the-record check.rs \
@@ -412,18 +512,18 @@ mutant recount-asks-where-the-file-ends-after-the-record check.rs \
 
 # "Now" on one side and another time the machine named on the other pass.
 mutant recount-takes-a-time-of-one-side-for-now check.rs \
-    '(mine == one.time_ns && theirs == other.time_ns)' \
-    '(mine == one.time_ns || theirs == other.time_ns)'
+    'now: self.now && time == Some(own),' \
+    'now: self.now || time == Some(own),'
 
 # Two times the machine named under one id pass.
 mutant recount-does-not-compare-the-times-named check.rs \
-    '(Some(mine), Some(theirs)) => mine == theirs ||' \
-    '(Some(mine), Some(theirs)) => true ||'
+    'named: self.named.filter(|&named| time == Some(named)),' \
+    'named: self.named.filter(|_| time.is_some()),'
 
 # A time on one side and none on the other under one id pass.
 mutant recount-takes-a-time-and-none-for-one check.rs \
-    '_ => mine == theirs,' \
-    '_ => true,'
+    'absent: self.absent && time.is_none(),' \
+    'absent: self.absent || time.is_none(),'
 
 # The fault tells the place where the id was first seen as where it is now, and the other way.
 mutant recount-tells-the-two-versions-swapped check.rs \
@@ -488,6 +588,11 @@ mutant recount-counts-the-sessions-of-the-whole-history check.rs \
 mutant recount-accepts-commits-on-the-branch-of-the-name check.rs \
     'if info.parent != Some(Version { branch: BranchId::MAIN, seq: 0 }) || info.tip != 0 {' \
     'if info.parent != Some(Version { branch: BranchId::MAIN, seq: 0 }) && info.tip != 0 {'
+
+# The branch of the volume's name cut at the beginning of a fork passes.
+mutant recount-accepts-a-name-branch-cut-from-a-fork check.rs \
+    'if info.parent != Some(Version { branch: BranchId::MAIN, seq: 0 }) || info.tip != 0 {' \
+    'if info.parent.map(|from| from.seq) != Some(0) || info.tip != 0 {'
 
 # ---- the service: the daemon ----
 
@@ -615,6 +720,27 @@ mutant mounted-without-a-comeback-page service.rs \
     'anyhow::ensure!(self.state.page.is_some(),' \
     'anyhow::ensure!(self.state.page.is_some() || true,'
 
+# A host of another version refuses the knock. The daemon asks again until its patience
+# ends, or does not show why it was refused.
+mutant knock-refusal-asked-again client.rs \
+    'Err(refusal) => return Err(self.refused(sequence, refusal)),' \
+    'Err(refusal) => return Err(Miss::Again(format!("{refusal:?}"))),'
+
+mutant protocol-refusal-asked-again client.rs \
+    'Refusal::Stranded(_) | Refusal::Protocol(_) => {' \
+    'Refusal::Stranded(_) => {'
+
+mutant refusal-not-kept-as-status client.rs \
+    '*locked(&self.greeted) = Some((sequence, Err(refusal.clone())));
+                Miss::Never(refusal)' \
+    'Miss::Never(refusal)'
+
+# A copy made while its knock waits for the word waits for its parent's word, as long as the
+# worker takes.
+mutant copy-waits-for-the-parents-word client.rs \
+    'Question::Knock, left(ANSWER), go_on)?' \
+    'Question::Knock, left(ANSWER), || true)?'
+
 # ---- the service: the messages ----
 
 crate=fools-proto
@@ -664,6 +790,16 @@ mutant hello-word-cut-to-64-bits codec.rs \
                 out.u128(*word);' \
     'out.u8(6);
                 out.u128(u128::from(*word as u64));'
+
+# A daemon of the version before is not told its version: its hello is read as a knock that
+# goes on after its end.
+mutant older-version-taken-for-a-knock codec.rs \
+    'if version != VERSION {' \
+    'if version > VERSION {'
+
+mutant version-not-raised wire.rs \
+    'pub const VERSION: u16 = 4;' \
+    'pub const VERSION: u16 = 3;'
 
 # ---- running them ----
 
