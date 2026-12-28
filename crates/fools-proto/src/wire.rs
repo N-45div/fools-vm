@@ -12,7 +12,7 @@ use fools_store::{Attr, BranchId, Bytes, DirEntry, Ino, Op, OpResult, Seq, Versi
 pub const PORT: u16 = 7070;
 
 /// The version of this protocol; a host refuses any other.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 /// The most file bytes, or bytes of directory entries, in one message.
 pub const MAX_DATA: usize = 1 << 20;
@@ -36,9 +36,12 @@ pub struct Ask {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Question {
-    /// Opens a connection for `session`; it replaces the session's earlier one.
+    /// Opens a connection for a session; it replaces the session's earlier one.
     Hello {
-        session: u128,
+        /// A session the host gave this memory before: to go on in it, or to send again an
+        /// operation that was sent in it. Absent to be given a new one. A machine can be
+        /// copied with all it knows and all its random numbers, so it makes no session itself.
+        session: Option<u128>,
         /// The highest version any answer has told this daemon, on the branch it was on.
         seen: Seq,
         /// What the last answered hello told this memory; absent before the first. If
@@ -78,8 +81,13 @@ pub enum Question {
 /// host's own words given back: what init says of the machine is late in a fork.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Was {
+    /// The volume that said so. `seen` means nothing in another.
+    pub volume: u128,
     pub machine: String,
     pub branch: BranchId,
+    /// The `mark` of the hello that was answered so. A memory that is in another machine
+    /// now was carried on from a point since, and its mark is another.
+    pub mark: u64,
 }
 
 /// What the host fills into an operation as it commits it, because the machine
@@ -128,6 +136,11 @@ pub enum Reply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attached {
     pub who: Who,
+    /// The volume's own name, made with its log.
+    pub volume: u128,
+    /// The session of this connection: the one asked for, or a new one that no other
+    /// memory was given.
+    pub session: u128,
     pub branch: BranchId,
     /// Where the branch was cut from its parent; absent for the main branch.
     pub origin: Option<Version>,
@@ -146,7 +159,8 @@ pub struct Who {
 pub enum Refusal {
     /// The volume says no: an answer like any other, final.
     Volume { errno: i32, why: String },
-    /// The session has a newer connection. Nothing was done.
+    /// The session has a newer connection in this machine; or this hello would make a
+    /// branch for a machine that has a newer connection of any session. Nothing was done.
     Fenced,
     /// The question was asked in other memory than the connection's hello. Nothing was done.
     MarkChanged,
@@ -156,7 +170,8 @@ pub enum Refusal {
     /// The session has done another operation under this number on this branch. This one
     /// was not done; it can be under another session.
     Collision,
-    /// The worker does not say which machine calls.
+    /// The worker does not say which machine calls, or names a machine this memory
+    /// cannot be in. Nothing was done; asking again may do better.
     Unplaced(String),
     /// Not this protocol, or not in its order.
     Protocol(String),

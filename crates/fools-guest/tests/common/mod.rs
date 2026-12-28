@@ -152,8 +152,10 @@ impl Host {
         self.look(|store| store.tail(branch, 0, usize::MAX).unwrap())
     }
 
+    /// The main branch and the machines' branches. Not the one that holds the volume's name, which is nobody's.
     pub fn branches(&self) -> Vec<BranchInfo> {
-        self.look(|store| store.branches())
+        let named = |branch: &BranchInfo| fools_host::volume::named(branch.key.as_deref()).is_some();
+        self.look(|store| store.branches()).into_iter().filter(|branch| !named(branch)).collect()
     }
 
     /// The whole log read again as `fools-host check` reads a copy of one; panics if it is not sound.
@@ -177,7 +179,7 @@ impl Host {
 /// `mark` stands for the comeback page's `sequence`.
 pub fn client(host: SocketAddr, n: u8, patience: Duration, mark: Arc<AtomicU64>) -> Client {
     let options = Options { host, local: Some(address(n)), patience };
-    Client::new(options, move || mark.load(Ordering::SeqCst), Arc::new(Events::default())).unwrap()
+    Client::new(options, move || mark.load(Ordering::SeqCst), Arc::new(Events::default()))
 }
 
 /// The daemon in machine `n`, started from a point of `parent` taken now: its memory, with another `sequence`.

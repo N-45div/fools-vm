@@ -2,20 +2,28 @@
 //! as one batch with one sync, and answers; while it syncs the next batch
 //! gathers, so many machines share a sync.
 //!
-//! It also keeps which connection speaks for each session. Hellos and operations
-//! come through one queue and are looked at in its order, so a hello takes effect
-//! exactly between the operations around it: once it is answered, nothing that an
-//! older connection of the session sent can commit any more. The store cannot do
-//! this: it keeps no trace of an operation it refused, so a late copy of one
-//! would be executed after its caller was told it failed.
+//! It also keeps which connection speaks for each machine: the newest that said
+//! hello. A machine has one daemon, and a daemon one connection at a time. Hellos
+//! and operations come through one queue and are looked at in its order, so a
+//! hello takes effect exactly between the operations around it: once it is
+//! answered, nothing that an older connection of the machine sent can commit any
+//! more. The store cannot do this: it keeps no trace of an operation it refused,
+//! so a late copy of one would be executed after its caller was told it failed.
 //!
-//! And it decides at each hello which branch a machine is on. That rests on two
-//! things only: what the worker says of who calls, and the volume's record of
-//! branches, whose keys are machine ids. Who was bound before a restart plays no
-//! part, so a fork is known as one also by a host that has never met its parent.
+//! It gives out the sessions. A session is one run of one memory: a daemon asks
+//! for one when it has none, and again whenever its memory was carried on from a
+//! point, because the copy has everything the original has, its random numbers
+//! included, and only someone outside can tell the two apart.
+//!
+//! And it decides at each hello which branch a machine is on. That rests on what
+//! the worker says of who calls, on what the memory says it was, and on the
+//! volume's record of branches, whose keys are machine ids. So a fork is known as
+//! one also by a host that has never met its parent. Which connections there
+//! were is not in the log and need not be: a hello that an older connection left
+//! behind cannot outlive the service, since its connection cannot.
 
 use crate::log::{log, wall};
-use crate::volume::{refused, tip};
+use crate::volume::{refused, tip, NAMED};
 use fools_proto::wire::{Attached, Fill, Refusal, Reply, Was, Who};
 use fools_store::{BranchId, BranchInfo, Committed, Ino, LogStore, Op, OpId, OpResult, Request, Seq, Store, Version, MAX_BATCH_BYTES};
 use std::collections::HashMap;
@@ -29,18 +37,37 @@ const MOST: usize = 512;
 /// An answer and the version it speaks of.
 pub type Said = (Seq, Result<Reply, Refusal>);
 
-/// Who a job comes from.
-#[derive(Debug, Clone, Copy)]
-pub struct Caller {
+/// A hello, and what the server knows of who said it.
+#[derive(Debug, Clone)]
+pub struct Greeting {
     /// The connection. Counted up as connections are accepted, so of two of one
     /// daemon the higher is the newer.
     pub conn: u64,
-    pub session: u128,
+    /// The mark the hello was asked under.
+    pub mark: u64,
+    /// The machine the worker says has the caller's address.
+    pub who: Who,
+    pub session: Option<u128>,
+    pub seen: Seq,
+    pub was: Option<Was>,
 }
 
 pub enum Job {
-    Hello { caller: Caller, who: Who, seen: Seq, was: Option<Was>, answer: oneshot::Sender<Said> },
-    Commit { caller: Caller, counter: u64, op: Op, fill: Fill, answer: oneshot::Sender<Said> },
+    Hello {
+        greeting: Greeting,
+        answer: oneshot::Sender<Said>,
+    },
+    Commit {
+        conn: u64,
+        counter: u64,
+        op: Op,
+        fill: Fill,
+        answer: oneshot::Sender<Said>,
+    },
+    /// The connection has ended, and commits no more.
+    Gone {
+        conn: u64,
+    },
 }
 
 impl Job {
@@ -66,10 +93,11 @@ impl Job {
     }
 }
 
-/// The connection that speaks for a session in one machine, and that machine's branch.
-struct Binding {
+/// What a connection's hello was answered: its session, and its machine's branch.
+#[derive(Clone, Copy)]
+struct Speaker {
+    session: u128,
     branch: BranchId,
-    conn: u64,
 }
 
 /// A branch and where it was cut; the main branch was cut nowhere.
@@ -78,11 +106,18 @@ type Place = (BranchId, Option<Version>);
 pub struct Committer {
     store: Arc<RwLock<LogStore>>,
     batches: Arc<AtomicU64>,
+    /// The volume's own name, see `Volume::open`.
+    volume: u128,
+    /// The next session to give out. They are counted on from a number drawn as the
+    /// service started, so none is given twice, by this run or by another.
+    next: u128,
     /// The branches made for forks, by the machine each was made for: the volume's record.
     branches: HashMap<String, (BranchId, Version)>,
-    /// By session and machine: a fork has its parent's session, and each needs a
-    /// connection of its own. Kept while the service runs, for there are few.
-    bound: HashMap<u128, HashMap<String, Binding>>,
+    /// The newest connection that said hello in each machine. Kept when it ends: a hello of
+    /// an older one may still be on its way.
+    newest: HashMap<String, u64>,
+    /// The connections that may commit: each machine's newest, until it ends.
+    speaking: HashMap<u64, Speaker>,
 }
 
 /// An operation in the batch, waiting to be told what became of it.
@@ -98,10 +133,12 @@ struct Waiting {
 }
 
 impl Committer {
-    /// `branches` are all that the store has.
-    pub fn new(store: Arc<RwLock<LogStore>>, batches: Arc<AtomicU64>, branches: Vec<BranchInfo>) -> Self {
-        let branches = branches.into_iter().filter_map(|branch| Some((branch.key?, (branch.id, branch.parent?)))).collect();
-        Self { store, batches, branches, bound: HashMap::new() }
+    /// `branches` are all that the store has, `volume` is its name, and `first` the first session to give out.
+    pub fn new(store: Arc<RwLock<LogStore>>, batches: Arc<AtomicU64>, branches: Vec<BranchInfo>, volume: u128, first: u128) -> Self {
+        // The branch that holds the volume's name is no machine's.
+        let machines = branches.into_iter().filter(|branch| !branch.key.as_deref().is_some_and(|key| key.starts_with(NAMED)));
+        let branches = machines.filter_map(|branch| Some((branch.key?, (branch.id, branch.parent?)))).collect();
+        Self { store, batches, volume, next: first, branches, newest: HashMap::new(), speaking: HashMap::new() }
     }
 
     /// Until every sender of jobs is gone.
@@ -130,12 +167,13 @@ impl Committer {
         let mut store = shared.blocking_write();
         for job in jobs {
             match job {
-                Job::Hello { caller, who, seen, was, answer } => {
+                Job::Hello { greeting, answer } => {
                     // A branch it makes is cut at a version some answer has told, so from before this batch.
-                    hellos.push((self.attach(&mut store, caller, who, seen, was), answer));
+                    hellos.push((self.attach(&mut store, greeting), answer));
                 }
-                Job::Commit { caller, counter, op, fill, answer } => {
-                    let Some(branch) = self.speaks(caller) else {
+                Job::Commit { conn, counter, op, fill, answer } => {
+                    // Only the connection its machine's newest hello came on may commit.
+                    let Some(&Speaker { session, branch }) = self.speaking.get(&conn) else {
                         let _ = answer.send((0, Err(Refusal::Fenced)));
                         continue;
                     };
@@ -144,9 +182,13 @@ impl Committer {
                         _ => None,
                     };
                     let time_ns = wall() as i64;
-                    let id = OpId { session: caller.session, counter };
+                    let id = OpId { session, counter };
                     waiting.push(Waiting { branch, changes, id, asked: op.clone(), fill, answer });
-                    requests.push(Request { branch, id, time_ns, op: filled(op, fill, time_ns, &store, branch) });
+                    let at = Version { branch, seq: tip(&store, branch) };
+                    requests.push(Request { branch, id, time_ns, op: filled(op, fill, time_ns, &store, at) });
+                }
+                Job::Gone { conn } => {
+                    self.speaking.remove(&conn);
                 }
             }
         }
@@ -200,21 +242,33 @@ impl Committer {
         answered.collect()
     }
 
-    /// The branch the caller may commit on: that of the binding its connection has.
-    fn speaks(&self, Caller { conn, session }: Caller) -> Option<BranchId> {
-        self.bound.get(&session)?.values().find(|bound| bound.conn == conn).map(|bound| bound.branch)
-    }
-
-    /// Finds the machine's branch and binds the session in that machine to the connection.
-    fn attach(&mut self, store: &mut LogStore, caller: Caller, who: Who, seen: Seq, was: Option<Was>) -> Result<Attached, Refusal> {
-        let Caller { conn, session } = caller;
-        // The hello itself was held up, and a newer connection was quicker.
-        if self.bound.get(&session).and_then(|machines| machines.get(&who.id)).is_some_and(|bound| bound.conn > conn) {
+    /// Finds the machine's branch, gives the memory a session if it asks for one, and lets
+    /// this connection alone speak for the machine.
+    fn attach(&mut self, store: &mut LogStore, greeting: Greeting) -> Result<Attached, Refusal> {
+        let Greeting { conn, mark, who, session, seen, was } = greeting;
+        if who.id.starts_with(NAMED) {
+            return Err(Refusal::Unplaced(format!("{:?} is no machine's id", who.id)));
+        }
+        // The hello itself was held up, and a newer connection of its machine was quicker. Also
+        // the hello of a daemon that has crashed since: the one after it may have been given the
+        // main branch, and must not find its machine moved to a branch this one would make.
+        if self.newest.get(&who.id).is_some_and(|newer| *newer > conn) {
             return Err(Refusal::Fenced);
         }
-        let (branch, origin) = self.place(store, conn, &who, seen, was)?;
-        self.bound.entry(session).or_default().insert(who.id.clone(), Binding { branch, conn });
-        Ok(Attached { who, branch, origin })
+        let (branch, origin) = self.place(store, mark, &who, seen, was)?;
+        let session = session.unwrap_or_else(|| self.issue());
+        if let Some(older) = self.newest.insert(who.id.clone(), conn) {
+            self.speaking.remove(&older);
+        }
+        self.speaking.insert(conn, Speaker { session, branch });
+        Ok(Attached { who, volume: self.volume, session, branch, origin })
+    }
+
+    /// A session nobody has.
+    fn issue(&mut self) -> u128 {
+        let session = self.next;
+        self.next = session.wrapping_add(1);
+        session
     }
 
     /// The branch the volume's record gives a machine: its own, or the main one.
@@ -223,39 +277,56 @@ impl Committer {
     }
 
     /// Where a memory belongs that now runs in the machine `who`.
-    fn place(&mut self, store: &mut LogStore, conn: u64, who: &Who, seen: Seq, was: Option<Was>) -> Result<Place, Refusal> {
+    fn place(&mut self, store: &mut LogStore, mark: u64, who: &Who, seen: Seq, was: Option<Was>) -> Result<Place, Refusal> {
         // A daemon with no past: new, or started again after a crash.
         let Some(was) = was else { return Ok(self.recorded(&who.id)) };
         let stranded = |why: String| {
             log!("machine {} is STRANDED: {why}; it was {was:?} and has seen {seen}", who.id);
             Err(Refusal::Stranded(why))
         };
-        let Ok(tip) = store.tip(was.branch) else {
+        if was.volume != self.volume {
+            // Of that other volume it has seen nothing, so nothing here can contradict it: no past.
+            if seen == 0 {
+                return Ok(self.recorded(&who.id));
+            }
+            // Its versions are of another history: the log was lost or replaced, or this is another worker's.
+            return stranded(format!("it was on volume {:032x}, and this is volume {:032x}", was.volume, self.volume));
+        }
+        let Ok(end) = store.tip(was.branch) else {
             return stranded(format!("the volume has no branch {}", was.branch.0));
         };
         let (branch, _) = self.recorded(&was.machine);
         if branch != was.branch {
             return stranded(format!("it was on branch {}, and the volume has that machine on {}", was.branch.0, branch.0));
         }
-        // Then the log was lost or replaced: the same version is something else here, or will be.
-        if seen > tip {
-            return stranded(format!("it has seen version {seen} of branch {}, which ends at {tip}", was.branch.0));
+        // A version this volume never had. With the volume's name checked this is not expected.
+        if seen > end {
+            return stranded(format!("it has seen version {seen} of branch {}, which ends at {end}", was.branch.0));
         }
         if was.machine == who.id {
             return Ok(self.recorded(&who.id));
         }
+        // Told who it is under this very mark, the memory was not carried on from a point
+        // since, so it is still in that machine. The worker was asked too late: the machine
+        // is gone and its address is another's by now. Nothing is made for a word of the dead.
+        if mark == was.mark {
+            log!("a hello of machine {} came from the address machine {} has now: not placed", was.machine, who.id);
+            return Err(Refusal::Unplaced(format!("this memory is machine {}'s, and its address is now machine {}'s", was.machine, who.id)));
+        }
         // Another machine's memory: a fork. Its branch is cut at what that memory had seen.
         let cut = Version { branch: was.branch, seq: seen };
         match self.branches.get(&who.id) {
-            // It said this before, and the answer was lost.
-            Some((branch, origin)) if *origin == cut => return Ok((*branch, Some(cut))),
+            // It said this before. Either the answer was lost, or the machine was started again
+            // from its point: then the branch has gone on, and this run goes on from there.
+            Some((branch, origin)) if *origin == cut => {
+                let newest = tip(store, *branch);
+                if newest > cut.seq {
+                    log!("machine {} was started AGAIN from its point: its branch {} is at {newest}, cut at {}", who.id, branch.0, cut.seq);
+                }
+                return Ok((*branch, Some(cut)));
+            }
             Some((branch, _)) => return stranded(format!("this machine's branch {} was cut elsewhere", branch.0)),
             None => {}
-        }
-        // Said by a daemon that has since crashed: the one after it was given the main
-        // branch and must not find the machine on another.
-        if self.bound.values().filter_map(|machines| machines.get(&who.id)).any(|bound| bound.conn > conn) {
-            return Err(Refusal::Fenced);
         }
         let branch = store.branch(cut.branch, cut.seq, &who.id).map_err(|error| {
             log!("a branch for machine {} FAILED: {error}", who.id);
@@ -270,25 +341,19 @@ impl Committer {
 /// Whether the operation that has this one's number, at `seq`, is this one. All that is
 /// done once is so because no two operations share a number; were it ever not so, the second
 /// would be answered as done and be lost without a trace.
+///
+/// It is this one if the host, asked this at that moment, would have stored that very record:
+/// the question filled in with the record's time and the file's end just before it.
 fn repeats(store: &LogStore, seq: Seq, one: &Waiting) -> bool {
     let Ok(records) = store.tail(one.branch, seq - 1, 1) else { return false };
-    records.first().is_some_and(|record| same(&one.asked, one.fill, &record.op))
+    let before = Version { branch: one.branch, seq: seq - 1 };
+    records.first().is_some_and(|record| filled(one.asked.clone(), one.fill, record.time_ns, store, before) == record.op)
 }
 
-/// Whether `done` is what became of `asked`, but for what the host filled in.
-fn same(asked: &Op, fill: Fill, done: &Op) -> bool {
-    match (asked, done) {
-        (Op::Write { ino, data, .. }, Op::Write { ino: to, data: written, .. }) if fill.end => (ino, data) == (to, written),
-        (Op::SetAttr { ino, mode, atime_ns, mtime_ns }, Op::SetAttr { ino: of, mode: set, atime_ns: atime, mtime_ns: mtime }) => {
-            (ino, mode) == (of, set) && (fill.atime || atime_ns == atime) && (fill.mtime || mtime_ns == mtime)
-        }
-        _ => asked == done,
-    }
-}
-
-/// The operation with what the machine left to the host. Nothing before it in its
-/// batch changes the size of a file it appends to, see `Job::must_follow`.
-fn filled(mut op: Op, fill: Fill, now: i64, store: &LogStore, branch: BranchId) -> Op {
+/// The operation with what the machine left to the host, as of the version `at` and the
+/// time `now`. Nothing before it in its batch changes the size of a file it appends to,
+/// see `Job::must_follow`, so the newest version before the batch is the one before it.
+fn filled(mut op: Op, fill: Fill, now: i64, store: &LogStore, at: Version) -> Op {
     match &mut op {
         Op::SetAttr { atime_ns, mtime_ns, .. } => {
             *atime_ns = if fill.atime { Some(now) } else { *atime_ns };
@@ -296,7 +361,7 @@ fn filled(mut op: Op, fill: Fill, now: i64, store: &LogStore, branch: BranchId) 
         }
         Op::Write { ino, offset, .. } if fill.end => {
             // Where there is no such file the store says so when it is asked to write.
-            *offset = store.getattr(Version { branch, seq: tip(store, branch) }, *ino).map_or(0, |attr| attr.size);
+            *offset = store.getattr(at, *ino).map_or(0, |attr| attr.size);
         }
         _ => {}
     }
@@ -308,7 +373,7 @@ mod tests {
     use super::*;
     use crate::volume::Volume;
     use fools_store::ROOT_INO;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     struct Scratch(PathBuf);
@@ -327,34 +392,67 @@ mod tests {
         }
     }
 
-    fn machine(id: &str) -> Who {
-        Who { id: id.into(), ..Who::default() }
+    /// Opens a log, waiting for the committer that had it before to let it go.
+    fn open(path: &Path) -> Volume {
+        loop {
+            match Volume::open(path) {
+                Ok(volume) => return volume,
+                Err(fools_store::Error::Locked) => std::thread::sleep(Duration::from_millis(5)),
+                Err(error) => panic!("{error}"),
+            }
+        }
     }
 
-    fn was(machine: &str, branch: u64) -> Option<Was> {
-        Some(Was { machine: machine.into(), branch: BranchId(branch) })
+    fn machine(id: &str) -> Who {
+        Who { id: id.into(), ..Who::default() }
     }
 
     fn create(name: &str) -> Op {
         Op::Create { parent: ROOT_INO, name: name.to_owned().into(), mode: 0o644 }
     }
 
+    /// The hello of a memory with no past in machine `id`, for a session it has or for a new one.
+    fn hello(conn: u64, id: &str, session: Option<u128>) -> Greeting {
+        Greeting { conn, mark: 0, who: machine(id), session, seen: 0, was: None }
+    }
+
+    /// The hello of a memory that was told `told` under the mark `under` and has seen `seen`; now in machine `id`, under `mark`.
+    fn memory(conn: u64, id: &str, mark: u64, session: Option<u128>, seen: Seq, told: &Attached, under: u64) -> Greeting {
+        let was = Was { volume: told.volume, machine: told.who.id.clone(), branch: told.branch, mark: under };
+        Greeting { conn, mark, who: machine(id), session, seen, was: Some(was) }
+    }
+
+    async fn attached(volume: &Volume, greeting: Greeting) -> Attached {
+        match volume.hello(greeting).await {
+            (_, Ok(Reply::Hello(attached))) => attached,
+            other => panic!("the hello was answered {other:?}"),
+        }
+    }
+
+    async fn commit(volume: &Volume, conn: u64, counter: u64, op: Op) -> Said {
+        volume.commit(conn, counter, op, Fill::default()).await
+    }
+
+    enum Asked {
+        Hello(Greeting),
+        Commit(u64, u64, Op),
+    }
+
     /// Queues jobs in order while nothing can commit, so that they become one batch.
-    async fn in_one_batch(volume: &Volume, jobs: Vec<(Caller, Option<(u64, Op)>)>) -> Vec<Said> {
+    async fn in_one_batch(volume: &Volume, jobs: Vec<Asked>) -> Vec<Said> {
         let before = volume.batches();
         // The committer takes this one alone and then waits for the lock.
         let held = volume.store().await;
-        let decoy = Caller { conn: 0, session: 0 };
-        let (first, volume_) = (volume.clone(), volume.clone());
-        let first = tokio::spawn(async move { first.hello(decoy, machine("decoy"), 0, None).await });
+        let first = volume.clone();
+        let first = tokio::spawn(async move { first.hello(hello(0, "decoy", None)).await });
         tokio::time::sleep(Duration::from_millis(100)).await;
         let mut asked = Vec::new();
-        for (caller, op) in jobs {
-            let volume = volume_.clone();
+        for job in jobs {
+            let volume = volume.clone();
             asked.push(tokio::spawn(async move {
-                match op {
-                    Some((counter, op)) => volume.commit(caller, counter, op, Fill::default()).await,
-                    None => volume.hello(caller, machine("a"), 0, None).await,
+                match job {
+                    Asked::Commit(conn, counter, op) => commit(&volume, conn, counter, op).await,
+                    Asked::Hello(greeting) => volume.hello(greeting).await,
                 }
             }));
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -372,11 +470,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_hello_between_two_operations_takes_effect_between_them() {
         let dir = Scratch::new("order");
-        let volume = Volume::open(&dir.0.join("log")).unwrap();
-        let (old, new) = (Caller { conn: 1, session: 7 }, Caller { conn: 2, session: 7 });
-        volume.hello(old, machine("a"), 0, None).await.1.unwrap();
+        let volume = open(&dir.0.join("log"));
+        let old = attached(&volume, hello(1, "a", None)).await;
 
-        let jobs = vec![(old, Some((1, create("before")))), (new, None), (old, Some((2, create("after")))), (new, Some((3, create("new"))))];
+        let jobs = vec![
+            Asked::Commit(1, 1, create("before")),
+            Asked::Hello(hello(2, "a", Some(old.session))),
+            Asked::Commit(1, 2, create("after")),
+            Asked::Commit(2, 3, create("new")),
+        ];
         let said = in_one_batch(&volume, jobs).await;
         assert!(matches!(said[0], (1, Ok(Reply::Committed { .. }))), "{said:?}");
         // The hello is answered when what was before it is done, and says so.
@@ -388,74 +490,200 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_refusal_in_a_batch_names_the_version_it_saw() {
         let dir = Scratch::new("refusal");
-        let volume = Volume::open(&dir.0.join("log")).unwrap();
-        let [a, b] = [1, 2].map(|n| Caller { conn: n, session: n.into() });
-        for caller in [a, b] {
-            volume.hello(caller, machine("a"), 0, None).await.1.unwrap();
-        }
+        let volume = open(&dir.0.join("log"));
+        attached(&volume, hello(1, "a", None)).await;
+        attached(&volume, hello(2, "b", None)).await;
         // b is told that the name exists: that is known only from version 1 on.
-        let said = in_one_batch(&volume, vec![(a, Some((1, create("x")))), (b, Some((1, create("x")))), (a, Some((2, create("y"))))]).await;
+        let jobs = vec![Asked::Commit(1, 1, create("x")), Asked::Commit(2, 1, create("x")), Asked::Commit(1, 2, create("y"))];
+        let said = in_one_batch(&volume, jobs).await;
         assert!(matches!(said[1], (1, Err(Refusal::Volume { errno: libc::EEXIST, .. }))), "{said:?}");
         assert_eq!(said[2].0, 2);
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_session_in_a_machine_is_its_newest_connections() {
+    async fn a_machine_is_its_newest_connection() {
         let dir = Scratch::new("bind");
-        let volume = Volume::open(&dir.0.join("log")).unwrap();
-        let at = |conn| Caller { conn, session: 7 };
-        assert_eq!(volume.commit(at(5), 1, create("x"), Fill::default()).await.1, Err(Refusal::Fenced), "no hello yet");
-        volume.hello(at(5), machine("a"), 0, None).await.1.unwrap();
-        assert_eq!(volume.hello(at(4), machine("a"), 0, None).await.1, Err(Refusal::Fenced), "a hello overtaken by a newer connection's");
-        let (_, Ok(Reply::Hello(fork))) = volume.hello(at(6), machine("b"), 0, was("a", 0)).await else { panic!("no place for a fork") };
-        assert_eq!((fork.branch, fork.origin), (BranchId(1), Some(Version { branch: BranchId::MAIN, seq: 0 })));
-        // Neither took the session in `a` from the connection that has it, and each is on its own branch.
-        volume.commit(at(5), 1, create("x"), Fill::default()).await.1.unwrap();
-        assert!(matches!(volume.commit(at(6), 1, create("x"), Fill::default()).await, (1, Ok(Reply::Committed { duplicate: false, .. }))));
-        // Within the fork's own binding the newest connection wins as well.
-        volume.hello(at(7), machine("b"), 1, was("b", 1)).await.1.unwrap();
-        assert_eq!(volume.commit(at(6), 2, create("y"), Fill::default()).await.1, Err(Refusal::Fenced));
-        assert_eq!(volume.store().await.branches().len(), 2);
+        let volume = open(&dir.0.join("log"));
+        assert_eq!(commit(&volume, 5, 1, create("x")).await.1, Err(Refusal::Fenced), "no hello yet");
+        let a = attached(&volume, hello(5, "a", None)).await;
+        assert_eq!(volume.hello(hello(4, "a", Some(a.session))).await.1, Err(Refusal::Fenced), "a hello overtaken by a newer connection's");
+        assert_eq!(volume.hello(hello(4, "a", None)).await.1, Err(Refusal::Fenced), "whatever session it is for");
+
+        // A fork of `a` in machine `b`, which sends in the session it has from `a` what was under way at the capture.
+        let fork = attached(&volume, memory(6, "b", 1, Some(a.session), 0, &a, 0)).await;
+        assert_eq!((fork.branch, fork.origin, fork.session), (BranchId(2), Some(Version { branch: BranchId::MAIN, seq: 0 }), a.session));
+        // Neither took the other's place, and each is on its own branch.
+        commit(&volume, 5, 1, create("x")).await.1.unwrap();
+        assert!(matches!(commit(&volume, 6, 1, create("x")).await, (1, Ok(Reply::Committed { duplicate: false, .. }))));
+
+        // In the fork the newest connection speaks as well, whatever its session.
+        let own = attached(&volume, memory(7, "b", 1, None, 1, &fork, 1)).await;
+        assert_eq!(own.branch, fork.branch);
+        assert_eq!(commit(&volume, 6, 2, create("y")).await.1, Err(Refusal::Fenced));
+        // A connection that has ended commits no more, and still fences what is older.
+        volume.gone(7).await;
+        assert_eq!(commit(&volume, 7, 2, create("y")).await.1, Err(Refusal::Fenced));
+        assert_eq!(volume.hello(memory(6, "b", 1, Some(a.session), 1, &fork, 1)).await.1, Err(Refusal::Fenced));
+        attached(&volume, memory(8, "b", 1, Some(own.session), 1, &fork, 1)).await;
+        commit(&volume, 8, 2, create("y")).await.1.unwrap();
+        // The main branch, the one that holds the volume's name, and the fork's.
+        assert_eq!(volume.store().await.branches().len(), 3);
     }
 
     /// The daemon of a fork crashes with its first hello on the way, and the one started after it is quicker.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_late_hello_does_not_move_a_machine_that_was_given_the_main_branch() {
         let dir = Scratch::new("late");
-        let volume = Volume::open(&dir.0.join("log")).unwrap();
-        let (crashed, anew) = (Caller { conn: 1, session: 7 }, Caller { conn: 2, session: 8 });
-        volume.hello(anew, machine("fork"), 0, None).await.1.unwrap();
-        assert_eq!(volume.hello(crashed, machine("fork"), 0, was("a", 0)).await.1, Err(Refusal::Fenced));
-        assert_eq!(volume.store().await.branches().len(), 1);
-        volume.hello(Caller { conn: 3, session: 8 }, machine("fork"), 0, was("fork", 0)).await.1.unwrap();
+        let volume = open(&dir.0.join("log"));
+        let parent = attached(&volume, hello(1, "a", None)).await;
+        let anew = attached(&volume, hello(3, "fork", None)).await;
+        assert_eq!(volume.hello(memory(2, "fork", 1, Some(parent.session), 0, &parent, 0)).await.1, Err(Refusal::Fenced));
+        assert_eq!(volume.store().await.branches().len(), 2);
+        let later = attached(&volume, memory(4, "fork", 1, Some(anew.session), 0, &anew, 1)).await;
+        assert_eq!(later.branch, BranchId::MAIN);
     }
 
-    #[test]
-    fn only_what_the_host_fills_in_may_differ_in_a_repetition() {
-        let write = |ino, offset, data: &'static [u8]| Op::Write { ino, offset, data: data.into() };
-        let end = Fill { end: true, ..Fill::default() };
-        assert!(same(&write(2, 0, b"x"), end, &write(2, 70, b"x")));
-        assert!(!same(&write(2, 0, b"x"), Fill::default(), &write(2, 70, b"x")));
-        assert!(!same(&write(2, 0, b"x"), end, &write(3, 0, b"x")) && !same(&write(2, 0, b"x"), end, &write(2, 0, b"y")));
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_is_given_to_one_memory_only() {
+        let dir = Scratch::new("sessions");
+        let path = dir.0.join("log");
+        let volume = open(&path);
+        let (one, two) = (attached(&volume, hello(1, "a", None)).await, attached(&volume, hello(2, "b", None)).await);
+        assert_ne!(one.session, two.session);
+        // The one it has is the one it keeps.
+        assert_eq!(attached(&volume, hello(3, "a", Some(one.session))).await.session, one.session);
+        // Another run of the service gives out others, and the volume is the same one.
+        let name = volume.id();
+        drop(volume);
+        let volume = open(&path);
+        let three = attached(&volume, hello(1, "a", None)).await;
+        assert!(![one.session, two.session].contains(&three.session));
+        assert_eq!((volume.id(), three.volume), (name, name));
+        // A log with nothing in it is a new volume.
+        drop(volume);
+        std::fs::remove_file(&path).unwrap();
+        assert_ne!(open(&path).id(), name);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_memory_of_another_volume_is_refused_unless_it_has_seen_nothing() {
+        let dir = Scratch::new("named");
+        let (volume, other) = (open(&dir.0.join("log")), open(&dir.0.join("other")));
+        assert_ne!(volume.id(), other.id());
+        let there = attached(&other, hello(1, "a", None)).await;
+        attached(&volume, hello(1, "b", None)).await;
+        for counter in 1..=5 {
+            commit(&volume, 1, counter, create(&format!("f{counter}"))).await.1.unwrap();
+        }
+        // It has seen version 3 of that one. This one has a version 3 too, of something else.
+        let refused = volume.hello(memory(2, "a", 0, Some(there.session), 3, &there, 0)).await.1;
+        assert!(matches!(&refused, Err(Refusal::Stranded(why)) if why.contains("volume")), "{refused:?}");
+        // As a fork it is refused as well, and no branch is made for it.
+        assert!(matches!(volume.hello(memory(3, "c", 1, None, 3, &there, 0)).await.1, Err(Refusal::Stranded(_))));
+        assert_eq!(volume.store().await.branches().len(), 2);
+        // Having seen nothing, it has nothing that could be wrong here.
+        let placed = attached(&volume, memory(4, "a", 0, Some(there.session), 0, &there, 0)).await;
+        assert_eq!((placed.branch, placed.volume), (BranchId::MAIN, volume.id()));
+    }
+
+    /// A hello is held up until its machine is gone and another has its address.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_word_of_a_machine_that_is_gone_makes_nothing() {
+        let dir = Scratch::new("stale");
+        let volume = open(&dir.0.join("log"));
+        let parent = attached(&volume, hello(1, "a", None)).await;
+        // Told who it is under mark 4 and saying so under mark 4, it was not carried on since: it is no fork.
+        let refused = volume.hello(memory(2, "b", 4, Some(parent.session), 0, &parent, 4)).await.1;
+        assert!(matches!(refused, Err(Refusal::Unplaced(_))), "{refused:?}");
+        assert_eq!(volume.store().await.branches().len(), 2);
+        // Carried on since, it is one.
+        assert_eq!(attached(&volume, memory(3, "b", 5, None, 0, &parent, 4)).await.branch, BranchId(2));
+    }
+
+    /// virtax starts a machine from its point a second time, with the memory of the first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_run_from_one_point_is_not_taken_for_the_first() {
+        let dir = Scratch::new("again");
+        let volume = open(&dir.0.join("log"));
+        let parent = attached(&volume, hello(1, "a", None)).await;
+        let first = attached(&volume, memory(2, "fork", 1, None, 0, &parent, 0)).await;
+        assert!(matches!(commit(&volume, 2, 1, create("x")).await, (1, Ok(Reply::Committed { duplicate: false, .. }))));
+
+        // The same memory, the same mark, the same machine id.
+        let (tip, second) = volume.hello(memory(3, "fork", 1, None, 0, &parent, 0)).await;
+        let Ok(Reply::Hello(second)) = second else { panic!("the second run was refused: {second:?}") };
+        assert_eq!((second.branch, second.origin, tip), (first.branch, first.origin, 1));
+        assert_ne!(second.session, first.session);
+        // Its first operation has the number of the first run's first, and is its own all the same.
+        assert!(matches!(commit(&volume, 3, 1, create("x")).await.1, Err(Refusal::Volume { errno: libc::EEXIST, .. })));
+        assert!(matches!(commit(&volume, 3, 1, create("y")).await, (2, Ok(Reply::Committed { duplicate: false, .. }))));
+        // What was under way at the capture is sent by both in the session they have from then, and done once.
+        for (conn, expected) in [(4, false), (5, true)] {
+            attached(&volume, memory(conn, "fork", 1, Some(parent.session), 0, &parent, 0)).await;
+            let (seq, said) = commit(&volume, conn, 9, create("under way")).await;
+            assert!(matches!(said, Ok(Reply::Committed { duplicate, .. }) if duplicate == expected), "{said:?}");
+            assert_eq!(seq, 3);
+        }
+    }
+
+    /// Whether what is asked under a number that was used is what was done under it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_same_question_is_a_repetition() {
+        let dir = Scratch::new("same");
+        let volume = open(&dir.0.join("log"));
+        attached(&volume, hello(1, "a", None)).await;
+        commit(&volume, 1, 1, create("x")).await.1.unwrap();
+        let ask = |counter, op, fill| {
+            let volume = volume.clone();
+            async move {
+                match volume.commit(1, counter, op, fill).await.1 {
+                    Ok(Reply::Committed { duplicate, .. }) => Ok(duplicate),
+                    Err(refusal) => Err(refusal),
+                    Ok(other) => panic!("{other:?}"),
+                }
+            }
+        };
         let set = |mode, atime_ns, mtime_ns| Op::SetAttr { ino: 2, mode, atime_ns, mtime_ns };
-        let atime = Fill { atime: true, ..Fill::default() };
-        assert!(same(&set(None, None, Some(1)), atime, &set(None, Some(9), Some(1))));
-        assert!(!same(&set(None, None, Some(1)), atime, &set(None, Some(9), Some(2))));
-        assert!(!same(&set(None, None, Some(1)), atime, &set(Some(0), Some(9), Some(1))));
-        assert!(!same(&set(None, None, Some(1)), Fill::default(), &set(None, Some(9), Some(1))));
-        assert!(!same(&create("x"), Fill::default(), &create("y")) && same(&create("x"), Fill::default(), &create("x")));
+        let write = |offset, data: &'static [u8]| Op::Write { ino: 2, offset, data: data.into() };
+        let (plain, now, end) = (Fill::default(), Fill { mtime: true, ..Fill::default() }, Fill { end: true, ..Fill::default() });
+
+        // Times that the machine named.
+        assert_eq!(ask(2, set(None, Some(1), Some(2)), plain).await, Ok(false));
+        assert_eq!(ask(2, set(None, Some(1), Some(2)), plain).await, Ok(true));
+        // The same change with a time left to the host is another question: it asks for the present.
+        assert_eq!(ask(2, set(None, Some(1), None), now).await, Err(Refusal::Collision));
+        assert_eq!(ask(2, set(None, Some(1), Some(3)), plain).await, Err(Refusal::Collision));
+        assert_eq!(ask(2, set(Some(0o600), Some(1), Some(2)), plain).await, Err(Refusal::Collision));
+
+        // A time the host filled in is whatever it was then.
+        assert_eq!(ask(3, set(None, Some(1), None), now).await, Ok(false));
+        assert_eq!(ask(3, set(None, Some(1), None), now).await, Ok(true));
+        assert_eq!(ask(3, set(None, Some(1), Some(2)), plain).await, Err(Refusal::Collision));
+        assert_eq!(ask(3, set(None, None, None), Fill { atime: true, mtime: true, end: false }).await, Err(Refusal::Collision));
+
+        // An append is where the file ended then, also when it has grown since.
+        assert_eq!(ask(4, write(0, b"one"), end).await, Ok(false));
+        assert_eq!(ask(5, write(0, b"two"), end).await, Ok(false));
+        assert_eq!(ask(5, write(0, b"two"), end).await, Ok(true));
+        assert_eq!(ask(4, write(0, b"one"), end).await, Ok(true));
+        assert_eq!(ask(5, write(0, b"TWO"), end).await, Err(Refusal::Collision));
+        // A write at a place the machine named is not the append that went elsewhere.
+        assert_eq!(ask(5, write(0, b"two"), plain).await, Err(Refusal::Collision));
+        assert_eq!(ask(6, create("y"), plain).await, Ok(false));
+        assert_eq!(ask(6, create("z"), plain).await, Err(Refusal::Collision));
+        let text = volume.store().await.read(Version { branch: BranchId::MAIN, seq: 6 }, 2, 0, 100).unwrap();
+        assert_eq!(text, b"onetwo");
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn what_a_machine_cannot_know_is_the_hosts_to_say() {
         let dir = Scratch::new("fill");
-        let volume = Volume::open(&dir.0.join("log")).unwrap();
-        let caller = Caller { conn: 1, session: 7 };
-        volume.hello(caller, machine("a"), 0, None).await.1.unwrap();
-        volume.commit(caller, 1, create("x"), Fill::default()).await.1.unwrap();
+        let volume = open(&dir.0.join("log"));
+        attached(&volume, hello(1, "a", None)).await;
+        commit(&volume, 1, 1, create("x")).await.1.unwrap();
 
         let set = Op::SetAttr { ino: 2, mode: None, atime_ns: Some(1), mtime_ns: None };
-        let (_, Ok(Reply::Committed { attr: Some(attr), .. })) = volume.commit(caller, 2, set, Fill { mtime: true, ..Fill::default() }).await else {
+        let (_, Ok(Reply::Committed { attr: Some(attr), .. })) = volume.commit(1, 2, set, Fill { mtime: true, ..Fill::default() }).await else {
             panic!("no attributes")
         };
         assert_eq!((attr.atime_ns, attr.mtime_ns), (1, attr.ctime_ns));
@@ -466,7 +694,7 @@ mod tests {
         for counter in 3..23 {
             let volume = volume.clone();
             let write = Op::Write { ino: 2, offset: 0, data: vec![counter as u8; 10].into() };
-            asked.spawn(async move { volume.commit(caller, counter, write, Fill { end: true, ..Fill::default() }).await.1.unwrap() });
+            asked.spawn(async move { volume.commit(1, counter, write, Fill { end: true, ..Fill::default() }).await.1.unwrap() });
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         drop(held);

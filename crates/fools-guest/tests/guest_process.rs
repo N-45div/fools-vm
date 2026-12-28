@@ -3,6 +3,10 @@
 //! machines: each is told by its config to call from an address of its own.
 //!
 //! The mounting needs `/dev/fuse` and, for a user other than root, `fusermount3`.
+//!
+//! There is no virtax here and so no comeback page. Each daemon is given a file
+//! of the page's layout to read in its place, and a test writes another sequence
+//! into it for a machine that was carried on from a point.
 
 mod common;
 
@@ -32,11 +36,32 @@ struct Daemon {
     runtime: Runtime,
 }
 
+/// What virtax's comeback page holds in a machine that was carried on `sequence` times.
+fn page(sequence: u64) -> Vec<u8> {
+    let mut page = vec![0; 4096];
+    page[..8].copy_from_slice(b"virtaxcb");
+    page[8..12].copy_from_slice(&1u32.to_le_bytes());
+    page[12..16].copy_from_slice(&u32::from(sequence > 0).to_le_bytes());
+    page[16..24].copy_from_slice(&sequence.to_le_bytes());
+    page
+}
+
 impl Daemon {
     fn start(tag: &str) -> Self {
+        Self::start_with(tag, true)
+    }
+
+    /// With a stand-in for the comeback page, or as anywhere that is not a virtax machine.
+    fn start_with(tag: &str, paged: bool) -> Self {
         let dir = Scratch::new(tag);
         let socket = dir.0.join("sock");
-        let child = Command::new(env!("CARGO_BIN_EXE_fools-guest")).arg("serve").arg(&socket).spawn().unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fools-guest"));
+        command.arg("serve").arg(&socket).env_remove("FOOLS_PAGE");
+        if paged {
+            fs::write(dir.0.join("page"), page(0)).unwrap();
+            command.env("FOOLS_PAGE", dir.0.join("page"));
+        }
+        let child = command.spawn().unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
         let init = runtime.block_on(async {
             for _ in 0..200 {
@@ -65,6 +90,12 @@ impl Daemon {
 
     fn volume(&self) -> PathBuf {
         self.dir.0.join("volume")
+    }
+
+    /// The machine was captured and this is its memory, carried on: the page says so before anything runs.
+    fn carried_on(&self, sequence: u64) {
+        let page = OpenOptions::new().write(true).open(self.dir.0.join("page")).unwrap();
+        page.write_all_at(&sequence.to_le_bytes(), 16).unwrap();
     }
 
     fn configure(&self, config: String) -> Result<(), tonic::Status> {
@@ -266,7 +297,8 @@ fn the_daemon_answers_init_and_tells_who_it_is() {
     assert_eq!((&status["machine"], &status["volume"]["machine"]), (&"mch_of_init".into(), &"mch_2".into()));
     assert_eq!((&status["volume"]["branch"], &status["volume"]["refused"]), (&0.into(), &Value::Null));
     assert_eq!(status["volume"]["seen"], 2, "a create and a write");
-    assert_eq!(status["volume"]["session"].as_str().unwrap().len(), 32);
+    let session = status["volume"]["session"].clone();
+    assert_eq!((session.as_str().unwrap().len(), status["volume"]["id"].as_str().unwrap().len()), (32, 32));
 
     // The hook asks the host itself: `from` is told only until the machine runs.
     // Before a capture it asks for the volume's present, for forks are cut at what it has seen.
@@ -276,6 +308,7 @@ fn the_daemon_answers_init_and_tells_who_it_is() {
     daemon.hook(Hook::BeforeCapture);
     assert_eq!(daemon.status()["volume"]["seen"], 3);
     assert!(!daemon.events().contains("who-in-hook"));
+    daemon.carried_on(1);
     host.machines.place(address(2), "mch_2", Some("pnt_1"));
     daemon.hook(Hook::AfterWake);
     let events = daemon.events();
@@ -283,15 +316,24 @@ fn the_daemon_answers_init_and_tells_who_it_is() {
     assert!(events.contains("hook HOOK_BEFORE_CAPTURE"), "{events}");
     assert!(events.contains(r#"who-in-hook mch_2 "name-of-mch_2" from=Some("pnt_1") branch=0 after"#), "{events}");
 
+    // A wake is the same machine in a session of its own; a memory can be woken twice.
+    let awake = daemon.status()["volume"]["session"].clone();
+    assert!(awake.is_string() && awake != session, "{awake} after {session}");
+
     // A fork: the same memory in another machine, and from here on a branch of its own.
+    daemon.carried_on(2);
     host.machines.place(address(2), "mch_fork", Some("pnt_2"));
+    // Until the host has told it, it does not pass what its parent was told for its own.
+    let status = daemon.status();
+    assert_eq!((&status["volume"]["machine"], &status["volume"]["session"], &status["volume"]["seen"]), (&Value::Null, &Value::Null, &3.into()));
     daemon.hook(Hook::AfterStartFromPoint);
     other.unlink(ROOT_INO, b"late").unwrap();
     let events = daemon.events();
-    assert!(events.contains(r#"who-in-hook mch_fork "name-of-mch_fork" from=Some("pnt_2") branch=1 cut from branch 0 at 3 after"#), "{events}");
+    assert!(events.contains(r#"who-in-hook mch_fork "name-of-mch_fork" from=Some("pnt_2") branch=2 cut from branch 0 at 3 after"#), "{events}");
     let status = daemon.status();
-    assert_eq!((&status["volume"]["machine"], &status["volume"]["branch"]), (&"mch_fork".into(), &1.into()));
+    assert_eq!((&status["volume"]["machine"], &status["volume"]["branch"]), (&"mch_fork".into(), &2.into()));
     assert_eq!(status["volume"]["origin"], serde_json::json!({ "branch": 0, "version": 3 }));
+    assert!(status["volume"]["session"].is_string() && status["volume"]["session"] != awake && status["volume"]["session"] != session);
     assert_eq!(fs::metadata(volume.join("late")).unwrap().ino(), late.ino);
 
     // The host restarts under an open file.
@@ -307,6 +349,22 @@ fn the_daemon_answers_init_and_tells_who_it_is() {
     assert!(daemon.runtime.block_on(DaemonClient::new(daemon.init.clone()).crash(TextRequest {})).is_err());
     daemon.child.wait().unwrap();
     assert_eq!(errno(fs::metadata(&volume)), libc::ENOTCONN);
+}
+
+/// Without the page nothing would tell a fork that it is one. So there is no volume, and it says why.
+#[test]
+fn it_does_not_mount_where_there_is_no_comeback_page() {
+    let host = Host::start("no-page-host");
+    let daemon = Daemon::start_with("no-page", false);
+    let config = format!(r#"{{"path":{:?},"everyone":false,"host":"{}","local":"{}"}}"#, daemon.volume(), host.at, address(2));
+    let refused = daemon.configure(config).unwrap_err();
+    assert!(refused.message().contains("no comeback page"), "{refused:?}");
+    let events = daemon.events();
+    // Each line is two clocks, what happened, and the rest.
+    let happened = |what| events.lines().any(|line| line.split(' ').nth(2) == Some(what));
+    assert!(happened("page-unavailable") && happened("mount-failed") && !happened("mounted"), "{events}");
+    assert_eq!(daemon.status()["volume"], Value::Null);
+    assert!(!daemon.volume().exists() || fs::read_dir(daemon.volume()).unwrap().next().is_none());
 }
 
 #[test]

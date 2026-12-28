@@ -179,6 +179,19 @@ fn a_daemon_that_came_back_says_hello_again() {
     assert_eq!(questions.load(Ordering::SeqCst), 5, "a hello and a question");
 }
 
+/// What the daemon asks in a hook must end in the hook's time, also when the host takes the
+/// connection and then says nothing: init waits five seconds for all of a hook.
+#[test]
+fn a_hello_in_a_hook_does_not_wait_longer_than_it_was_given() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let daemon = client(silent.local_addr().unwrap(), 2, LONG, Arc::default());
+    let begun = Instant::now();
+    let (greeted, tries) = daemon.greet(Duration::from_millis(300));
+    assert!(matches!(greeted, Err(Fault::GaveUp(_))), "{greeted:?}");
+    let took = begun.elapsed();
+    assert!((Duration::from_millis(300)..Duration::from_millis(900)).contains(&took), "{took:?} after {tries} tries");
+}
+
 #[test]
 fn a_call_waits_for_a_host_that_is_not_there_yet_but_not_for_ever() {
     let mut host = Host::start("wait");
@@ -271,7 +284,10 @@ fn the_log_tells_what_clients_were_told_also_over_bad_connections() {
                 fate
             });
             let client = client(if n == 4 { host.at } else { through }, n, LONG, Arc::default());
-            std::thread::spawn(move || (client.session(), play(&client, &mut Dice(0xF001 + u64::from(n)), 300)))
+            std::thread::spawn(move || {
+                let told = play(&client, &mut Dice(0xF001 + u64::from(n)), 300);
+                (client.session().unwrap(), told)
+            })
         })
         .collect();
     let told: HashMap<u128, Told> = players.into_iter().map(|player| player.join().unwrap()).collect();
@@ -294,7 +310,7 @@ fn clients_carry_on_over_restarts_of_the_host() {
                 while !ended.load(Ordering::SeqCst) {
                     told.extend(play(&client, &mut dice, 5));
                 }
-                (client.session(), told)
+                (client.session().unwrap(), told)
             })
         })
         .collect();

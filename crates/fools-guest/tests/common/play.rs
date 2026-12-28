@@ -24,26 +24,31 @@ pub fn names(client: &Client, dir: u64) -> Vec<String> {
 }
 
 /// A connection the test itself speaks on, question by question.
-pub struct Raw(Link);
+pub struct Raw {
+    link: Link,
+    /// The name of the volume it calls.
+    pub volume: u128,
+}
 
 impl Raw {
     pub fn open(host: &Host, n: u8) -> Self {
-        Self(Link::open(host.at, Some(address(n)), LONG).unwrap())
+        Self { link: Link::open(host.at, Some(address(n)), LONG).unwrap(), volume: host.volume().id() }
     }
 
     pub fn ask(&mut self, mark: u64, question: Question) -> io::Result<Answer> {
-        self.0.ask(mark, question, LONG, || true)
+        self.link.ask(mark, question, LONG, || true)
     }
 
-    /// As a daemon that was never told anything.
+    /// As a daemon that was never told anything but its session.
     pub fn hello(&mut self, mark: u64, session: u128) -> Result<Reply, Refusal> {
-        self.ask(mark, Question::Hello { session, seen: 0, was: None }).unwrap().body
+        self.ask(mark, Question::Hello { session: Some(session), seen: 0, was: None }).unwrap().body
     }
 
-    /// As one that was told it is `machine` on `branch`, and has `seen` that much of it.
+    /// As one that was told under mark 0 that it is `machine` on `branch`, has `seen` that much of it,
+    /// and says so under mark 1.
     pub fn hello_as(&mut self, session: u128, machine: &str, branch: BranchId, seen: Seq) -> Result<Attached, Refusal> {
-        let was = Some(Was { machine: machine.into(), branch });
-        match self.ask(1, Question::Hello { session, seen, was }).unwrap().body {
+        let was = Some(Was { volume: self.volume, machine: machine.into(), branch, mark: 0 });
+        match self.ask(1, Question::Hello { session: Some(session), seen, was }).unwrap().body {
             Ok(Reply::Hello(attached)) => Ok(attached),
             Ok(other) => panic!("{other:?}"),
             Err(refusal) => Err(refusal),

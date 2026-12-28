@@ -3,6 +3,10 @@
 //! module's word of it, `/sys/kernel/virtax/restored`. The layout is that of
 //! virtax 0.1.21; it is no published interface, so a page without its magic and
 //! version is refused.
+//!
+//! The daemon does not mount without the page: it is all that tells a memory
+//! that it was carried on from a point. Outside virtax there is none, so tests
+//! name a file of the page's layout in `FOOLS_PAGE` to stand in for it.
 
 use std::fs::File;
 use std::io;
@@ -15,6 +19,8 @@ const LENGTH: usize = 4096;
 const MAGIC: [u8; 8] = *b"virtaxcb";
 const VERSION: u32 = 1;
 const RESTORED: &str = "/sys/kernel/virtax/restored";
+/// Names a file to read in the page's place. For tests: nothing on virtax sets it.
+pub const STAND_IN: &str = "FOOLS_PAGE";
 
 /// What the page says, without its random bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -55,16 +61,19 @@ unsafe impl Sync for Page {}
 
 impl Page {
     pub fn open() -> io::Result<Self> {
-        let memory = File::open("/dev/mem")?;
+        let (memory, offset) = match std::env::var_os(STAND_IN) {
+            Some(file) => (File::open(file)?, 0),
+            None => (File::open("/dev/mem")?, AT),
+        };
         // SAFETY: a new read-only shared mapping at an address the kernel picks.
-        let at = unsafe { libc::mmap(std::ptr::null_mut(), LENGTH, libc::PROT_READ, libc::MAP_SHARED, memory.as_raw_fd(), AT) };
+        let at = unsafe { libc::mmap(std::ptr::null_mut(), LENGTH, libc::PROT_READ, libc::MAP_SHARED, memory.as_raw_fd(), offset) };
         if at == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
         let page = Self(NonNull::new(at.cast()).ok_or_else(|| io::Error::other("mapped at 0"))?);
         match page.told() {
             Some(_) => Ok(page),
-            None => Err(io::Error::other(format!("no comeback page at {AT:#x}"))),
+            None => Err(io::Error::other(format!("no comeback page of version {VERSION} at {AT:#x}"))),
         }
     }
 

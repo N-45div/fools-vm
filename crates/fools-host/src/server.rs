@@ -3,7 +3,7 @@
 //! has it, and that answer holds until the connection ends. Every connection is
 //! logged, and why it ended.
 
-use crate::committer::Caller;
+use crate::committer::Greeting;
 use crate::log::log;
 use crate::volume::Volume;
 use crate::worker::Worker;
@@ -49,6 +49,7 @@ pub async fn serve(listener: TcpListener, worker: Worker, volume: Volume) {
                 Ok(end) => log!("conn {conn} {peer} {end}"),
                 Err(error) => log!("conn {conn} {peer} failed: {error}"),
             }
+            volume.gone(conn).await;
         });
     }
 }
@@ -69,16 +70,18 @@ async fn speak(mut stream: TcpStream, peer: SocketAddr, conn: u64, worker: &Work
         Ok(Err(why)) => return refuse(&mut stream, hello.n, Refusal::Unplaced(why.chars().take(MAX_TEXT / 4).collect())).await,
         Err(_) => return refuse(&mut stream, hello.n, Refusal::Unplaced("the worker does not answer".into())).await,
     };
-    let caller = Caller { conn, session };
-    let (tip, said) = volume.hello(caller, who, seen, was).await;
+    let (tip, said) = volume.hello(Greeting { conn, mark: hello.mark, who, session, seen, was }).await;
     let branch = match said {
         Ok(Reply::Hello(attached)) => {
             let (who, branch) = (&attached.who, attached.branch);
+            // A session it was given just now is marked: its memory had none, or one of before it was carried on.
             log!(
-                "conn {conn} {peer} is {} {:?} from={:?} session={session:032x} mark={} seen={seen} branch={} tip={tip}",
+                "conn {conn} {peer} is {} {:?} from={:?} session={:032x}{} mark={} seen={seen} branch={} tip={tip}",
                 who.id,
                 who.name,
                 who.from,
+                attached.session,
+                if session.is_none() { " (new)" } else { "" },
                 hello.mark,
                 branch.0
             );
@@ -100,7 +103,7 @@ async fn speak(mut stream: TcpStream, peer: SocketAddr, conn: u64, worker: &Work
             // Another memory speaks: a fork that was given its parent's address and with it this connection.
             _ if ask.mark != hello.mark => (0, Err(Refusal::MarkChanged)),
             Question::Hello { .. } => (0, Err(Refusal::Protocol("a second hello on one connection".into()))),
-            Question::Commit { counter, op, fill } => volume.commit(caller, counter, op, fill).await,
+            Question::Commit { counter, op, fill } => volume.commit(conn, counter, op, fill).await,
             read => volume.read(branch, read).await,
         };
         match body {

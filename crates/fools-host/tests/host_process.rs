@@ -5,7 +5,7 @@
 use fools_proto::cluster::hosted_server::{Hosted, HostedServer};
 use fools_proto::cluster::{HostedCallRequest, HostedChunk, Placed, WhoIsRequest};
 use fools_proto::codec::{length, PREFIX};
-use fools_proto::wire::{Answer, Ask, Attached, Fill, Question, Refusal, Reply, Who};
+use fools_proto::wire::{Answer, Ask, Fill, Question, Refusal, Reply, Who};
 use fools_store::{BranchId, Bytes, Op, OpResult, ROOT_INO};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -98,9 +98,13 @@ async fn it_says_who_calls_and_keeps_what_it_acknowledged_when_killed() {
     let host = dir.start();
     let mut stream = TcpStream::connect(&host.at).unwrap();
     let who = Who { id: "mch_1".into(), name: "one".into(), from: Some("pnt_1".into()) };
-    let hello = || Question::Hello { session: 9, seen: 0, was: None };
-    let expected = Answer { n: 1, seq: 0, body: Ok(Reply::Hello(Attached { who, branch: BranchId::MAIN, origin: None })) };
-    assert_eq!(ask(&mut stream, 1, hello()), expected);
+    // The first hello is given a session and told the volume's name; whoever has them says them from then on.
+    let Answer { n: 1, seq: 0, body: Ok(Reply::Hello(attached)) } = ask(&mut stream, 1, Question::Hello { session: None, seen: 0, was: None }) else {
+        panic!("the hello was not answered")
+    };
+    assert_eq!((&attached.who, attached.branch, attached.origin), (&who, BranchId::MAIN, None));
+    let (volume, session) = (attached.volume, attached.session);
+    let hello = || Question::Hello { session: Some(session), seen: 0, was: None };
     let commit = || {
         let op = Op::Create { parent: ROOT_INO, name: Bytes::from_static(b"\xff not text"), mode: 0o644 };
         Question::Commit { counter: 1, op, fill: Fill::default() }
@@ -112,7 +116,10 @@ async fn it_says_who_calls_and_keeps_what_it_acknowledged_when_killed() {
 
     let host = dir.start();
     let mut stream = TcpStream::connect(&host.at).unwrap();
-    assert_eq!(ask(&mut stream, 1, hello()).seq, 1);
+    // The same volume after the kill, and the session still names its operation.
+    let after = ask(&mut stream, 1, hello());
+    assert!(matches!(&after.body, Ok(Reply::Hello(attached)) if (attached.volume, attached.session) == (volume, session)), "{after:?}");
+    assert_eq!(after.seq, 1);
     let again = ask(&mut stream, 2, commit());
     assert!(matches!(again.body, Ok(Reply::Committed { result: OpResult::Created(2), duplicate: true, .. })), "{again:?}");
 }
@@ -129,7 +136,7 @@ fn it_refuses_nonsense_and_lives_on() {
     }
     // Nobody is on the worker's socket here.
     let mut stream = TcpStream::connect(&host.at).unwrap();
-    assert!(matches!(ask(&mut stream, 1, Question::Hello { session: 9, seen: 0, was: None }).body, Err(Refusal::Unplaced(_))));
+    assert!(matches!(ask(&mut stream, 1, Question::Hello { session: None, seen: 0, was: None }).body, Err(Refusal::Unplaced(_))));
 }
 
 #[test]
@@ -151,28 +158,29 @@ fn it_recounts_a_copy_of_a_log_and_says_whether_it_is_sound() {
     };
     {
         let mut store = LogStore::open(&log).unwrap();
-        let mut send = |branch, counter, name: &str| {
+        let mut send = |branch, session, counter, name: &str| {
             let op = Op::Create { parent: ROOT_INO, name: name.to_owned().into(), mode: 0o644 };
-            store.commit(Request { branch, id: OpId { session: 7, counter }, time_ns: 0, op }).unwrap().seq
+            store.commit(Request { branch, id: OpId { session, counter }, time_ns: 0, op }).unwrap().seq
         };
-        let cut = send(BranchId::MAIN, 1, "before");
+        let cut = send(BranchId::MAIN, 7, 1, "before");
         // Under way at the capture: done by the parent, and by the fork on its own branch.
-        send(BranchId::MAIN, 2, "under way");
-        send(BranchId::MAIN, 3, "the parent's");
+        send(BranchId::MAIN, 7, 2, "under way");
+        send(BranchId::MAIN, 7, 3, "the parent's");
         drop(send);
         let fork = store.branch(BranchId::MAIN, cut, "mch_fork").unwrap();
-        let mut send = |counter, name: &str| {
+        let mut send = |session, counter, name: &str| {
             let op = Op::Create { parent: ROOT_INO, name: name.to_owned().into(), mode: 0o644 };
-            store.commit(Request { branch: fork, id: OpId { session: 7, counter }, time_ns: 0, op }).unwrap();
+            store.commit(Request { branch: fork, id: OpId { session, counter }, time_ns: 0, op }).unwrap();
         };
-        send(2, "under way");
-        send(3, "the fork's");
+        send(7, 2, "under way");
+        // What the fork begins itself, it begins in a session of its own.
+        send(8, 1, "the fork's");
     }
     let (code, said) = check(&log);
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("branch 0 (main): tip 3, 3 of its own, 1 sessions"), "{said}");
-    let fork = "branch 1 \"mch_fork\" from branch 0 at version 1: tip 3, 2 of its own, 1 sessions; \
-                2 operation ids on both sides of the cut, 1 of them the same operation, under way at the capture";
+    let fork = "branch 1 \"mch_fork\" from branch 0 at version 1: tip 3, 2 of its own, 2 sessions; \
+                1 of its own in sessions from before the cut, 1 of them also on its parent's side";
     assert!(said.contains(fork), "{said}");
     assert!(said.contains("sound: 2 branches, 5 commits"), "{said}");
 
@@ -181,4 +189,10 @@ fn it_recounts_a_copy_of_a_log_and_says_whether_it_is_sound() {
     assert_eq!(check(&dir.0.join("other")).0, Some(1));
     assert_eq!(check(&dir.0.join("missing")).0, Some(1));
     assert!(!dir.0.join("missing").exists());
+    // An empty file: no verdict, and the store does not write a header into it.
+    let empty = dir.0.join("empty");
+    std::fs::write(&empty, b"").unwrap();
+    let (code, said) = check(&empty);
+    assert_eq!(code, Some(1), "{said}");
+    assert_eq!(std::fs::metadata(&empty).unwrap().len(), 0);
 }

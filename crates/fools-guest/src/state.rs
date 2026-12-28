@@ -91,6 +91,7 @@ impl State {
 }
 
 /// What the host told this daemon of itself. The `machine` beside it is only what init said.
+/// In a fork all of it is null until the fork's own hello is answered: what its parent was told is not shown.
 fn volume(client: &Client) -> Value {
     let (attached, refused) = match client.greeted() {
         Some(Ok(attached)) => (Some(attached), None),
@@ -100,7 +101,9 @@ fn volume(client: &Client) -> Value {
     let who = attached.as_ref().map(|attached| &attached.who);
     let origin = attached.as_ref().and_then(|attached| attached.origin);
     json!({
-        "session": format!("{:032x}", client.session()),
+        // The volume's own name, and the session this memory was given; null where the host has not said yet.
+        "id": attached.as_ref().map(|attached| format!("{:032x}", attached.volume)),
+        "session": client.session().map(|session| format!("{session:032x}")),
         "seen": client.seen(),
         "collisions": client.collisions(),
         "machine": who.map(|who| &who.id),

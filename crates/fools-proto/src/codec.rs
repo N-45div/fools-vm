@@ -78,11 +78,16 @@ impl Ask {
                 out.u8(0);
                 out.0.extend_from_slice(&MAGIC);
                 out.0.extend_from_slice(&VERSION.to_le_bytes());
-                out.0.extend_from_slice(&session.to_le_bytes());
+                out.option(*session, |out, session| {
+                    out.u128(session);
+                    Ok(())
+                })?;
                 out.u64(*seen);
                 out.option(was.as_ref(), |out, was| {
+                    out.u128(was.volume);
                     out.text(&was.machine)?;
                     out.u64(was.branch.0);
+                    out.u64(was.mark);
                     Ok(())
                 })?;
             }
@@ -135,9 +140,10 @@ impl Ask {
                     return Err(WireError::Version(version));
                 }
                 Question::Hello {
-                    session: u128::from_le_bytes(from.array()?),
+                    session: from.option(Reader::u128)?,
                     seen: from.u64()?,
-                    was: from.option(|from| Ok(Was { machine: from.text()?, branch: BranchId(from.u64()?) }))?,
+                    was: from
+                        .option(|from| Ok(Was { volume: from.u128()?, machine: from.text()?, branch: BranchId(from.u64()?), mark: from.u64()? }))?,
                 }
             }
             1 => Question::Lookup { parent: from.u64()?, name: from.name()? },
@@ -163,9 +169,11 @@ impl Answer {
         out.u64(self.n);
         out.u64(self.seq);
         match &self.body {
-            Ok(Reply::Hello(Attached { who, branch, origin })) => {
+            Ok(Reply::Hello(Attached { who, volume, session, branch, origin })) => {
                 out.u8(0);
                 out.who(who)?;
+                out.u128(*volume);
+                out.u128(*session);
                 out.u64(branch.0);
                 out.option(origin.as_ref(), |out, origin| {
                     out.u64(origin.branch.0);
@@ -241,6 +249,8 @@ impl Answer {
         let body = match from.u8()? {
             0 => Ok(Reply::Hello(Attached {
                 who: from.who()?,
+                volume: from.u128()?,
+                session: from.u128()?,
                 branch: BranchId(from.u64()?),
                 origin: from.option(|from| Ok(Version { branch: BranchId(from.u64()?), seq: from.u64()? }))?,
             })),
@@ -309,6 +319,10 @@ impl Writer {
     }
 
     fn i64(&mut self, value: i64) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn u128(&mut self, value: u128) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
@@ -462,6 +476,10 @@ impl Reader {
 
     fn i64(&mut self) -> Result<i64> {
         Ok(i64::from_le_bytes(self.array()?))
+    }
+
+    fn u128(&mut self) -> Result<u128> {
+        Ok(u128::from_le_bytes(self.array()?))
     }
 
     fn bool(&mut self) -> Result<bool> {

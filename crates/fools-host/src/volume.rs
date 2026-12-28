@@ -1,11 +1,22 @@
 //! The volume all connections share: a store behind a lock. Reads take the lock
 //! here; everything that writes goes to the one committer.
+//!
+//! A volume has a name of its own: sixteen random bytes, written into its log
+//! when the log is first opened, as the key of a branch that nobody is on. Every
+//! hello is answered with it, and a memory says it back. So a log that was lost,
+//! emptied, or put in the place of another is another volume, and a memory of the
+//! old one is refused instead of being shown files whose versions only happen to
+//! have its numbers. In the log and not beside it: the name cannot be parted from
+//! the history it names. A copy of a log has its name, and so has an older copy.
 
-use crate::committer::{Caller, Committer, Job, Said};
+use crate::committer::{Committer, Greeting, Job, Said};
+use crate::log::log;
 use fools_proto::codec::ENTRY;
 use fools_proto::errno::errno;
-use fools_proto::wire::{Fill, Question, Refusal, Reply, Was, Who, MAX_DATA};
+use fools_proto::wire::{Fill, Question, Refusal, Reply, MAX_DATA};
 use fools_store::{BranchId, Error, LogStore, Op, Recovery, Seq, Store, Version};
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -21,6 +32,36 @@ pub struct Volume {
     jobs: mpsc::Sender<Job>,
     batches: Arc<AtomicU64>,
     recovery: Recovery,
+    id: u128,
+}
+
+/// Sixteen bytes nobody else has: of this process, which is no copy of another.
+fn random() -> io::Result<u128> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(u128::from_le_bytes(bytes))
+}
+
+/// What the key of the branch that holds a volume's name begins with; 32 hex digits follow.
+/// The branch is cut from the main one at its beginning and nothing is ever committed on it.
+pub const NAMED: &str = "volume:";
+
+/// The name in a branch's key, if it is the branch that holds one.
+pub fn named(key: Option<&str>) -> Option<u128> {
+    let digits = key?.strip_prefix(NAMED)?;
+    u128::from_str_radix(digits, 16).ok().filter(|_| digits.len() == 32)
+}
+
+/// The volume's name, given now if its log has none: a new log, or one from before volumes
+/// had names. The store has it on disk before this returns, so before anyone is answered.
+fn identity(store: &mut LogStore) -> Result<u128, Error> {
+    if let Some(id) = store.branches().iter().find_map(|branch| named(branch.key.as_deref())) {
+        return Ok(id);
+    }
+    let id = random()?;
+    let branch = store.branch(BranchId::MAIN, 0, &format!("{NAMED}{id:032x}"))?;
+    log!("the volume is named {id:032x}, in the key of branch {}", branch.0);
+    Ok(id)
 }
 
 pub(crate) fn refused(error: &Error) -> Refusal {
@@ -31,20 +72,29 @@ impl Volume {
     /// Opens the log at `path`, made if missing, and starts its committer, which
     /// ends once every copy of this is dropped. Blocks.
     pub fn open(path: &Path) -> fools_store::Result<Self> {
-        let store = LogStore::open(path)?;
+        let mut store = LogStore::open(path)?;
         let recovery = store.recovery();
+        let id = identity(&mut store)?;
         let branches = store.branches();
+        // Sessions are counted on from here. Drawn anew each time the service starts, so
+        // that it need not remember which it gave out before.
+        let first = random()?;
         let store = Arc::new(RwLock::new(store));
         let batches = Arc::default();
         let (jobs, waiting) = mpsc::channel(WAITING);
-        let committer = Committer::new(Arc::clone(&store), Arc::clone(&batches), branches);
+        let committer = Committer::new(Arc::clone(&store), Arc::clone(&batches), branches, id, first);
         std::thread::Builder::new().name("committer".into()).spawn(move || committer.run(waiting))?;
-        Ok(Self { store, jobs, batches, recovery })
+        Ok(Self { store, jobs, batches, recovery, id })
     }
 
     /// What opening the log found.
     pub fn recovery(&self) -> Recovery {
         self.recovery
+    }
+
+    /// The volume's own name.
+    pub fn id(&self) -> u128 {
+        self.id
     }
 
     /// How many batches have been committed: one sync each.
@@ -57,15 +107,21 @@ impl Volume {
         self.store.read().await
     }
 
-    /// Finds the branch of the machine `who` whose memory says it had `seen` and that
-    /// it `was`, makes it if this is a fork's first hello, and binds the session in
-    /// that machine to this connection.
-    pub async fn hello(&self, caller: Caller, who: Who, seen: Seq, was: Option<Was>) -> Said {
-        self.job(|answer| Job::Hello { caller, who, seen, was, answer }).await
+    /// Finds the branch of the machine whose memory says what it had seen and what it
+    /// was, makes it if this is a fork's first hello, gives the memory a session if it
+    /// asks for one, and lets this connection alone speak for that session in that machine.
+    pub async fn hello(&self, greeting: Greeting) -> Said {
+        self.job(|answer| Job::Hello { greeting, answer }).await
     }
 
-    pub async fn commit(&self, caller: Caller, counter: u64, op: Op, fill: Fill) -> Said {
-        self.job(|answer| Job::Commit { caller, counter, op, fill, answer }).await
+    /// Commits `op` as number `counter` of the session of the connection `conn`.
+    pub async fn commit(&self, conn: u64, counter: u64, op: Op, fill: Fill) -> Said {
+        self.job(|answer| Job::Commit { conn, counter, op, fill, answer }).await
+    }
+
+    /// The connection `conn` has ended.
+    pub async fn gone(&self, conn: u64) {
+        let _ = self.jobs.send(Job::Gone { conn }).await;
     }
 
     async fn job(&self, job: impl FnOnce(oneshot::Sender<Said>) -> Job) -> Said {

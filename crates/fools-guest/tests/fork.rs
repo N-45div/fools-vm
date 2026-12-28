@@ -4,7 +4,9 @@
 //!
 //! No machine is captured here. A fork is a second client with a copy of the
 //! first one's memory (`Client::carried_on`), at the address of another machine
-//! and with another `sequence`.
+//! and with another `sequence`. A thread that waited for an answer as the
+//! machine was captured is `Client::commit_as` in the copy, with the session it
+//! had sent in.
 
 mod common;
 #[path = "common/play.rs"]
@@ -15,7 +17,7 @@ mod proxy;
 use common::{address, client, fork, Host};
 use fools_guest::client::{Changes, Client, Done, Fault, Options, Time};
 use fools_guest::events::Events;
-use fools_proto::wire::{Attached, Fill, Question, Refusal, Reply};
+use fools_proto::wire::{Attached, Fill, Question, Refusal, Reply, Was};
 use fools_store::{BranchId, MemStore, Op, OpId, OpResult, Record, Request, Store, Version, ROOT_INO};
 use play::{any_op, create, names, unlink, Dice, Raw, LONG};
 use proxy::{Door, Fate};
@@ -26,6 +28,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 const MAIN: BranchId = BranchId::MAIN;
+/// The first branch made for a fork. Branch 1 holds the volume's name.
+const FIRST: BranchId = BranchId(2);
 
 /// Where the host put a daemon.
 fn attached(client: &Client) -> Attached {
@@ -38,6 +42,11 @@ fn at(branch: BranchId, seq: u64) -> Option<Version> {
 
 fn times(history: &[Record], session: u128, counter: u64) -> usize {
     history.iter().filter(|record| record.id == OpId { session, counter }).count()
+}
+
+/// The session a daemon begins its operations in.
+fn own(client: &Client) -> u128 {
+    client.session().expect("the host has given it no session")
 }
 
 #[test]
@@ -53,8 +62,9 @@ fn a_fork_has_what_its_memory_had_seen_and_nothing_after() {
     parent.write(file, 0, b"parent").unwrap();
     third.create(ROOT_INO, b"after", 0o644).unwrap();
     assert_eq!((names(&forked, ROOT_INO), forked.read(file, 0, 9).unwrap()), (vec!["file".into()], b"before"[..].into()));
-    let Attached { who, branch, origin } = attached(&forked);
-    assert_eq!((who.id.as_str(), branch, origin), ("mch_4", BranchId(1), at(MAIN, 2)));
+    let Attached { who, branch, origin, volume, .. } = attached(&forked);
+    assert_eq!((who.id.as_str(), branch, origin), ("mch_4", FIRST, at(MAIN, 2)));
+    assert_eq!((volume, attached(&parent).volume), (host.volume().id(), volume));
 
     forked.write(file, 0, b"forked").unwrap();
     forked.create(ROOT_INO, b"of the fork", 0o644).unwrap();
@@ -120,13 +130,17 @@ fn an_operation_in_flight_at_the_capture_is_done_once_on_each_branch() {
         parent.commit(create("x")).unwrap();
 
         // The fork's thread wakes up, finds its connection dead and asks again.
-        let again = forked.commit_as(2, unlink("x"), Fill::default()).unwrap();
+        let again = forked.commit_as(own(&parent), 2, unlink("x"), Fill::default()).unwrap();
         assert_eq!((again.seq, again.result, again.duplicate), (2, OpResult::Done, false), "committed before the capture: {committed}");
         assert_eq!(attached(&forked).origin, at(MAIN, 1));
         assert_eq!((names(&parent, ROOT_INO), names(&forked, ROOT_INO)), (vec!["x".into()], vec![]));
-        for history in [host.history(), host.history_of(BranchId(1))] {
-            assert_eq!(times(&history, parent.session(), 2), 1);
+        for history in [host.history(), host.history_of(FIRST)] {
+            assert_eq!(times(&history, own(&parent), 2), 1);
         }
+        // What the fork begins from here on is in a session of its own.
+        forked.commit(create("fork's")).unwrap();
+        assert_ne!(own(&forked), own(&parent));
+        assert_eq!(times(&host.history_of(FIRST), own(&forked), 3), 1);
     }
 }
 
@@ -140,18 +154,20 @@ fn an_operation_that_the_memory_has_seen_unknowingly_is_not_done_again() {
         let write = Op::Write { ino: 2, offset: 0, data: b"once"[..].into() };
         let (parent, done, forked) = caught_in_the_middle(&host, write.clone(), true, (2, answered));
         assert_eq!((done.seq, done.duplicate), (2, true));
-        assert_eq!((forked.seen(), forked.session()), (2, parent.session()));
+        // Its parent's session is not the fork's to begin anything in.
+        assert_eq!((forked.seen(), forked.session()), (2, None));
         parent.commit(create("later")).unwrap();
-        let again = forked.commit_as(2, write, Fill::default()).unwrap();
+        let again = forked.commit_as(own(&parent), 2, write, Fill::default()).unwrap();
         assert_eq!((again.seq, again.result, again.duplicate), (2, OpResult::Written(4), true));
         assert_eq!(attached(&forked).origin, at(MAIN, 2));
-        assert_eq!(host.history_of(BranchId(1)), host.history()[..2]);
-        assert_eq!(times(&host.history(), parent.session(), 2), 1);
+        assert_eq!(host.history_of(FIRST), host.history()[..2]);
+        assert_eq!(times(&host.history(), own(&parent), 2), 1);
     }
 }
 
+/// Their numbers are the same, and each number is another operation in each: the sessions differ.
 #[test]
-fn parent_and_fork_go_on_with_the_same_counters() {
+fn parent_and_fork_count_on_alike_each_in_a_session_of_its_own() {
     let host = Host::start("counters");
     let parent = host.client(2);
     parent.commit(create("x")).unwrap();
@@ -162,8 +178,12 @@ fn parent_and_fork_go_on_with_the_same_counters() {
             assert_eq!((done.seq, done.duplicate), (n + 2, false), "{name}");
         }
     }
-    let ids = |history: Vec<Record>| history.into_iter().map(|record| record.id).collect::<Vec<_>>();
-    assert_eq!(ids(host.history()), ids(host.history_of(BranchId(1))));
+    let counters = |history: Vec<Record>| history.into_iter().map(|record| record.id.counter).collect::<Vec<_>>();
+    assert_eq!(counters(host.history()), counters(host.history_of(FIRST)));
+    let sessions = |history: Vec<Record>| history.into_iter().map(|record| record.id.session).collect::<HashSet<_>>();
+    assert_eq!(sessions(host.history()), HashSet::from([own(&parent)]));
+    assert_eq!(sessions(host.history_of(FIRST)), HashSet::from([own(&parent), own(&forked)]));
+    assert_ne!(own(&parent), own(&forked));
     assert_eq!((names(&parent, ROOT_INO)[0].as_str(), names(&forked, ROOT_INO)[0].as_str()), ("parent-0", "fork-0"));
 }
 
@@ -185,7 +205,7 @@ fn forks_of_one_point_and_a_fork_of_a_fork() {
     assert_eq!(attached(&child).origin, at(attached(&one).branch, 2));
 
     let all = [&parent, &one, &two, &child].map(|client| (attached(client).branch.0, names(client, ROOT_INO).join(" ")));
-    let expected = [(0, "later x"), (1, "one one, later x"), (2, "two x"), (3, "child one x")];
+    let expected = [(0, "later x"), (2, "one one, later x"), (3, "two x"), (4, "child one x")];
     assert_eq!(all, expected.map(|(branch, names)| (branch, names.to_owned())));
 }
 
@@ -210,7 +230,7 @@ fn a_forks_first_hello_asked_again_finds_the_same_branch() {
     assert_eq!(names(&forked, ROOT_INO), ["x"]);
     going_on.join().unwrap();
     assert_eq!(hellos.load(Ordering::SeqCst), 3);
-    assert_eq!((attached(&forked).branch, attached(&forked).origin), (BranchId(1), at(MAIN, 1)));
+    assert_eq!((attached(&forked).branch, attached(&forked).origin), (FIRST, at(MAIN, 1)));
     assert_eq!(host.branches().len(), 2);
 }
 
@@ -222,13 +242,13 @@ fn a_fork_that_speaks_before_its_parent_to_a_new_host_is_still_a_fork() {
     host.stop();
     host.resume();
 
-    let again = forked.commit_as(2, unlink("x"), Fill::default()).unwrap();
+    let again = forked.commit_as(own(&parent), 2, unlink("x"), Fill::default()).unwrap();
     assert_eq!((again.seq, again.duplicate), (2, false));
     // The parent has used this number for something else.
-    let own = forked.commit(create("fork's third")).unwrap();
-    assert_eq!((own.seq, own.duplicate), (3, false));
+    let third = forked.commit(create("fork's third")).unwrap();
+    assert_eq!((third.seq, third.duplicate), (3, false));
     assert_eq!(names(&forked, ROOT_INO), ["fork's third"]);
-    assert_eq!((attached(&forked).branch, attached(&forked).origin), (BranchId(1), at(MAIN, 1)));
+    assert_eq!((attached(&forked).branch, attached(&forked).origin), (FIRST, at(MAIN, 1)));
 
     assert_eq!(names(&parent, ROOT_INO), ["parent's third"]);
     assert_eq!((attached(&parent).branch, host.history().len()), (MAIN, 3));
@@ -249,8 +269,8 @@ fn a_daemon_started_anew_in_a_fork_finds_its_branch() {
         }
         let anew = host.client(3);
         assert_eq!(names(&anew, ROOT_INO), ["fork's", "x"]);
-        assert_eq!((attached(&anew).branch, attached(&anew).origin), (BranchId(1), at(MAIN, 1)));
-        assert_ne!(anew.session(), forked.session());
+        assert_eq!((attached(&anew).branch, attached(&anew).origin), (FIRST, at(MAIN, 1)));
+        assert_ne!(own(&anew), own(&forked));
     }
     assert_eq!(names(&forked, ROOT_INO), ["fork's", "x"]);
     assert_eq!(names(&host.client(2), ROOT_INO), ["x"]);
@@ -274,7 +294,7 @@ fn a_wake_is_not_a_fork() {
     host.resume();
     let awake = fork(&forked, host.at, 4, 3);
     awake.commit(create("awake")).unwrap();
-    assert_eq!((attached(&awake).branch, host.branches().len()), (BranchId(1), 2));
+    assert_eq!((attached(&awake).branch, host.branches().len()), (FIRST, 2));
 }
 
 #[test]
@@ -288,8 +308,8 @@ fn a_fork_at_its_parents_address_is_sent_away_from_its_parents_connection() {
     assert_eq!(old.commit(1, 2, unlink("x")), Err(Refusal::MarkChanged));
     assert!(old.closed());
     let mut new = Raw::open(&host, 2);
-    let Attached { who, branch, origin } = new.hello_as(7, "mch_2", MAIN, 1).unwrap();
-    assert_eq!((who.id.as_str(), branch, origin), ("mch_fork", BranchId(1), at(MAIN, 1)));
+    let Attached { who, branch, origin, .. } = new.hello_as(7, "mch_2", MAIN, 1).unwrap();
+    assert_eq!((who.id.as_str(), branch, origin), ("mch_fork", FIRST, at(MAIN, 1)));
     assert!(matches!(new.commit(1, 2, unlink("x")), Ok(Reply::Committed { duplicate: false, .. })));
     assert_eq!((host.history().len(), host.history_of(branch).len()), (1, 2));
 }
@@ -314,8 +334,8 @@ fn an_answer_to_the_parent_is_not_used_by_the_fork() {
     let done = daemon.commit(unlink("x")).unwrap();
     assert_eq!((done.seq, done.duplicate), (2, false));
     // Had it taken the parent's answer it would have seen version 2, and be cut there.
-    assert_eq!((attached(&daemon).branch, attached(&daemon).origin), (BranchId(1), at(MAIN, 1)));
-    assert_eq!((host.history().len(), host.history_of(BranchId(1)).len()), (2, 2));
+    assert_eq!((attached(&daemon).branch, attached(&daemon).origin), (FIRST, at(MAIN, 1)));
+    assert_eq!((host.history().len(), host.history_of(FIRST).len()), (2, 2));
 }
 
 #[test]
@@ -345,13 +365,14 @@ fn a_memory_the_volume_cannot_place_is_refused_and_nothing_is_made() {
     let early = fork(&parent, host.at, 3, 1);
     parent.commit(create("y")).unwrap();
     early.commit(create("fork's")).unwrap();
-    let (before, histories) = (host.branches(), [MAIN, BranchId(1)].map(|branch| host.history_of(branch)));
+    let (before, histories) = (host.branches(), [MAIN, FIRST].map(|branch| host.history_of(branch)));
 
     let refused = [
         ("no such branch", 5, "mch_2", 9, 0),
         ("more than the branch has", 5, "mch_2", 0, 3),
         ("more than the branch has, in the same machine", 2, "mch_2", 0, 3),
-        ("mch_2 is on the main branch", 5, "mch_2", 1, 1),
+        ("mch_2 is on the main branch", 5, "mch_2", 2, 1),
+        ("nobody is on the branch that holds the volume's name", 5, "mch_2", 1, 0),
         ("mch_3 has a branch of its own", 5, "mch_3", 0, 1),
         ("mch_3 has a branch of its own, it says itself", 3, "mch_3", 0, 1),
         ("mch_3 was made from version 1, not 2", 3, "mch_2", 0, 2),
@@ -363,13 +384,29 @@ fn a_memory_the_volume_cannot_place_is_refused_and_nothing_is_made() {
         assert!(matches!(said, Err(Refusal::Stranded(_))), "{why}: {said:?}");
         assert!(connection.closed());
     }
+    // What it has seen fits, but it has seen it of another volume: in its own machine, and as a fork.
+    for n in [2, 5] {
+        let mut connection = Raw::open(&host, n);
+        connection.volume ^= 1;
+        let said = connection.hello_as(9, "mch_2", MAIN, 1);
+        assert!(matches!(&said, Err(Refusal::Stranded(why)) if why.contains("volume")), "machine {n}: {said:?}");
+        // Having seen nothing of it, it has nothing that could be wrong here.
+        let mut connection = Raw::open(&host, n);
+        connection.volume ^= 1;
+        assert_eq!(connection.hello_as(9, "mch_2", MAIN, 0).unwrap().branch, MAIN, "machine {n}");
+    }
+    // A hello of mch_2 that was held up until mch_2 was gone and mch_6 had its address: it is not carried on since.
+    let mut held_up = Raw::open(&host, 6);
+    let was = Some(Was { volume: held_up.volume, machine: "mch_2".into(), branch: MAIN, mark: 4 });
+    let said = held_up.ask(4, Question::Hello { session: Some(9), seen: 2, was }).unwrap().body;
+    assert!(matches!(said, Err(Refusal::Unplaced(_))), "{said:?}");
     // The daemon does not ask for long, and its programs get an error.
     let late = fork(&parent, host.at, 3, 1);
     let begun = Instant::now();
     let fault = late.lookup(ROOT_INO, b"x").unwrap_err();
     assert!(matches!(fault, Fault::Refused(Refusal::Stranded(_))) && fault.errno() == libc::EIO, "{fault:?}");
     assert!(begun.elapsed() < LONG / 2);
-    assert_eq!((host.branches(), [MAIN, BranchId(1)].map(|branch| host.history_of(branch))), (before, histories));
+    assert_eq!((host.branches(), [MAIN, FIRST].map(|branch| host.history_of(branch))), (before, histories));
 }
 
 #[test]
@@ -410,32 +447,61 @@ fn copies_of_a_daemon_that_was_never_told_anything_do_not_answer_for_each_other(
     let history = host.history();
     assert_eq!(history.len(), 4);
     for client in all {
-        assert_eq!((times(&history, client.session(), 1), client.collisions()), (1, 0));
+        assert_eq!((times(&history, own(client), 1), client.collisions()), (1, 0));
     }
-    // From then on the session stays, as any daemon's does.
-    let session = copies[0].session();
+    assert_eq!(all.map(own).into_iter().collect::<HashSet<_>>().len(), 4);
+    // A fork of one of them is a fork like any other: a branch and a session of its own.
     let forked = fork(&copies[0], host.at, 6, 2);
     forked.commit(create("fork's")).unwrap();
-    assert_eq!((forked.session(), attached(&forked).branch), (session, BranchId(1)));
+    assert_eq!(attached(&forked).branch, FIRST);
+    assert_ne!(own(&forked), own(&copies[0]));
 }
 
-/// Two memories with one session on one branch, which must not be: here an older memory of a
-/// machine runs again under the same id. The host tells their operations apart.
+/// virtax can start a machine from its point a second time: the first start failed late, or the
+/// machine was stopped before it was known to run. Both runs have one memory, one machine id and
+/// one sequence. Their operations have the same numbers and are not the same operations.
+#[test]
+fn a_second_run_from_one_point_is_not_answered_with_what_the_first_did() {
+    let host = Host::start("second-run");
+    let parent = host.client(2);
+    parent.commit(create("x")).unwrap();
+    let first = fork(&parent, host.at, 3, 1);
+    let made = first.commit(create("of the run")).unwrap();
+    assert_eq!((made.seq, made.duplicate), (2, false));
+    first.commit(create("of the first only")).unwrap();
+
+    let second = fork(&parent, host.at, 3, 1);
+    // The very operation the first run began with, under the very number. It is this run's own,
+    // and the volume answers it for what it is now: the name is there.
+    let fault = second.commit(create("of the run")).unwrap_err();
+    assert!(matches!(fault, Fault::Volume { errno: libc::EEXIST, .. }), "{fault:?}");
+    let other = second.commit(create("of the second only")).unwrap();
+    assert_eq!((other.seq, other.duplicate), (4, false));
+    assert_eq!((first.collisions(), second.collisions()), (0, 0));
+    assert_ne!(own(&first), own(&second));
+    // It goes on on the first run's branch, which is the machine's.
+    assert_eq!((attached(&second).branch, attached(&second).origin, host.branches().len()), (FIRST, at(MAIN, 1), 2));
+    assert_eq!(names(&second, ROOT_INO), ["of the first only", "of the run", "of the second only", "x"]);
+    assert_eq!(names(&parent, ROOT_INO), ["x"]);
+}
+
+/// Two memories with one session, which must not be: here a memory is copied and nothing tells the
+/// copy, its sequence is the old one. The host tells their operations apart all the same.
 #[test]
 fn an_operation_under_a_used_number_is_done_and_not_taken_for_the_other() {
     let host = Host::start("collision");
     let first = host.client(2);
     first.commit(create("x")).unwrap();
-    let older = fork(&first, host.at, 2, 1);
-    let session = first.session();
+    let older = fork(&first, host.at, 2, 0);
+    let session = own(&first);
     first.commit(create("of the first")).unwrap();
     let done = older.commit(create("of the older")).unwrap();
     assert_eq!((done.seq, done.duplicate), (3, false));
     assert_eq!((older.collisions(), first.collisions()), (1, 0));
-    assert_ne!(older.session(), session);
+    assert_ne!(own(&older), session);
     assert_eq!((older.counter(), attached(&older).branch), (2, MAIN));
     let history = host.history();
-    assert_eq!((times(&history, session, 2), times(&history, older.session(), 2)), (1, 1));
+    assert_eq!((times(&history, session, 2), times(&history, own(&older), 2)), (1, 1));
     // From here on they keep out of each other's way.
     for (n, client) in [&first, &older, &first, &older].into_iter().enumerate() {
         assert!(!client.commit(create(&n.to_string())).unwrap().duplicate);
@@ -463,22 +529,22 @@ fn an_operation_already_sent_stays_in_its_session_when_the_daemon_takes_another(
             }
         },
     );
-    let older = fork(&first, through.at, 2, 1);
+    let older = fork(&first, through.at, 2, 0);
     first.commit(create("of the first")).unwrap();
-    let session = older.session();
+    let session = own(&older);
     let mkdir = Op::Mkdir { parent: ROOT_INO, name: "dir".into(), mode: 0o755 };
     let (sent, collided) = std::thread::scope(|scope| {
-        let sent = scope.spawn(|| older.commit_as(3, mkdir, Fill::default()));
+        let sent = scope.spawn(|| older.commit_as(session, 3, mkdir, Fill::default()));
         while !ready.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
-        let collided = older.commit_as(2, create("of the older"), Fill::default());
+        let collided = older.commit_as(session, 2, create("of the older"), Fill::default());
         (sent.join().unwrap(), collided)
     });
     let (sent, collided) = (sent.unwrap(), collided.unwrap());
     assert_eq!((sent.seq, sent.duplicate, collided.duplicate, older.collisions()), (3, true, false, 1));
     let history = host.history();
-    assert_eq!((times(&history, session, 3), times(&history, older.session(), 2), history.len()), (1, 1, 4));
+    assert_eq!((times(&history, session, 3), times(&history, own(&older), 2), history.len()), (1, 1, 4));
 }
 
 /// What the host fills in differs from what was sent, and is no sign of another operation.
@@ -511,8 +577,8 @@ struct Point {
     n: u8,
     memory: Client,
     mark: u64,
-    /// The operation its thread was waiting for.
-    in_flight: Option<(u64, Op)>,
+    /// The operation its thread was waiting for, and the session it had sent it in.
+    in_flight: Option<(u128, u64, Op)>,
 }
 
 /// One machine: its daemon, calling over a proxy that loses messages and at times takes a point
@@ -532,23 +598,42 @@ impl Machine {
         let caught: Arc<Mutex<Vec<Point>>> = Arc::default();
         let daemon: Arc<OnceLock<Weak<Client>>> = Arc::default();
         let dice = Arc::new(Mutex::new(Dice(seed | 1)));
+        // The operation whose answer was lost last, and whether the one on its way is that one, sent again.
+        // By then its daemon has said hello anew and seen the version at which it was done, and does not know
+        // that it was. A point from there is the rare one, so it is taken more often.
+        let lost: Arc<Mutex<(Option<u64>, bool)>> = Arc::default();
         let catch = {
-            let (mark, caught, daemon, dice) = (Arc::clone(&mark), Arc::clone(&caught), Arc::clone(&daemon), Arc::clone(&dice));
-            move |question: &Question| {
+            let (mark, caught, daemon, dice, lost) =
+                (Arc::clone(&mark), Arc::clone(&caught), Arc::clone(&daemon), Arc::clone(&dice), Arc::clone(&lost));
+            move |question: &Question, session: Option<u128>| {
                 let Question::Commit { counter, op, .. } = question else { return };
-                if dice.lock().unwrap().roll(16) == 0 {
+                let odds = if lost.lock().unwrap().1 { 2 } else { 16 };
+                if dice.lock().unwrap().roll(odds) == 0 {
                     let Some(client) = daemon.get().and_then(Weak::upgrade) else { return };
-                    caught.lock().unwrap().push(point(n, &client, &mark, Some((*counter, op.clone()))));
+                    let session = session.expect("an operation on a connection without a hello");
+                    caught.lock().unwrap().push(point(n, &client, &mark, Some((session, *counter, op.clone()))));
                 }
             }
         };
         let catch_after = catch.clone();
-        let fate = move |ask: &fools_proto::wire::Ask| {
-            catch(&ask.body);
+        let fate = move |ask: &fools_proto::wire::Ask, session: Option<u128>| {
+            let sent = match &ask.body {
+                Question::Commit { counter, .. } => Some(*counter),
+                _ => None,
+            };
+            if sent.is_some() {
+                let mut lost = lost.lock().unwrap();
+                *lost = (None, lost.0 == sent);
+            }
+            catch(&ask.body, session);
             let roll = dice.lock().unwrap().roll(24);
-            [Fate::LoseQuestion, Fate::LoseAnswer].get(roll as usize).copied().unwrap_or(Fate::Pass)
+            let fate = [Fate::LoseQuestion, Fate::LoseAnswer].get(roll as usize).copied().unwrap_or(Fate::Pass);
+            if fate == Fate::LoseAnswer && sent.is_some() {
+                lost.lock().unwrap().0 = sent;
+            }
+            fate
         };
-        let through = proxy::start_with(host, fate, move |ask, _| catch_after(&ask.body));
+        let through = proxy::start_knowing(host, fate, move |ask, _, session| catch_after(&ask.body, session));
         let client = Arc::new(match from {
             None => client(through.at, n, Duration::from_secs(20), Arc::clone(&mark)),
             Some(point) => {
@@ -566,9 +651,10 @@ impl Machine {
     }
 }
 
-fn point(n: u8, client: &Client, mark: &AtomicU64, in_flight: Option<(u64, Op)>) -> Point {
+fn point(n: u8, client: &Client, mark: &AtomicU64, in_flight: Option<(u128, u64, Op)>) -> Point {
     let nowhere = Options { host: SocketAddr::from(([127, 0, 0, 1], 1)), local: None, patience: Duration::ZERO };
-    Point { n, memory: client.carried_on(nowhere, || 0, Arc::new(Events::default())), mark: mark.load(Ordering::SeqCst), in_flight }
+    let mark = mark.load(Ordering::SeqCst);
+    Point { n, memory: client.carried_on(nowhere, move || mark, Arc::new(Events::default())), mark, in_flight }
 }
 
 /// What a client was told of an operation of its.
@@ -587,11 +673,12 @@ struct Book {
 }
 
 impl Book {
-    /// Lets a machine do an operation, a new one or one that was in flight, and notes what it was told.
-    fn does(book: &Mutex<Self>, machine: &Machine, counter: Option<u64>, op: Op) {
+    /// Lets a machine do an operation, a new one or one that was in flight in a session, and notes what it was told.
+    fn does(book: &Mutex<Self>, machine: &Machine, in_flight: Option<(u128, u64)>, op: Op) {
         let client = &machine.client;
-        let done = match counter {
-            Some(counter) => client.commit_as(counter, op.clone(), Fill::default()),
+        let counter = in_flight.map(|(_, counter)| counter);
+        let done = match in_flight {
+            Some((session, counter)) => client.commit_as(session, counter, op.clone(), Fill::default()),
             None => client.commit(op.clone()),
         };
         assert!(!matches!(done, Err(Fault::GaveUp(_) | Fault::Refused(_))), "{op:?}: {done:?}");
@@ -602,7 +689,8 @@ impl Book {
             book.inherited += usize::from(done.seq <= cut.seq);
         }
         assert_eq!(client.collisions(), 0, "machine {}", machine.n);
-        let id = (place.0, client.session(), client.counter());
+        // What it began itself is in its own session, which it has by now: no machine here has more than one thread.
+        let id = (place.0, in_flight.map_or_else(|| own(client), |(session, _)| session), client.counter());
         assert!(counter.is_none_or(|counter| counter == id.2));
         let before = book.told.insert(id, (op, done.map(|done| (done.seq, done.result))));
         assert!(before.is_none(), "{id:?} was used twice: {before:?}");
@@ -612,7 +700,7 @@ impl Book {
     fn forks(book: &Mutex<Self>, host: SocketAddr, n: u8, seed: u64, from: &Point) -> Machine {
         let machine = Machine::start(host, n, seed, Some(from));
         // What the memory was never told of it cannot say; then it is on the main branch.
-        let known = from.memory.greeted().is_some();
+        let known = from.memory.was().is_some();
         let cut = Version { branch: book.lock().unwrap().places[&from.n].0, seq: from.memory.seen() };
         // Tries that lose their answer must find the same branch.
         let greeted = machine.client.greet(Duration::from_secs(20)).0.unwrap();
@@ -623,8 +711,8 @@ impl Book {
             book.places.insert(n, (greeted.branch, greeted.origin));
             book.in_flight += usize::from(from.in_flight.is_some());
         }
-        if let Some((counter, op)) = &from.in_flight {
-            Self::does(book, &machine, Some(*counter), op.clone());
+        if let Some((session, counter, op)) = &from.in_flight {
+            Self::does(book, &machine, Some((*session, *counter)), op.clone());
         }
         machine
     }
@@ -634,8 +722,14 @@ impl Book {
         let branches = host.branches();
         // What `fools-host check` says of a copy of a log, which knows nothing of the clients.
         let recount = host.recount();
-        assert_eq!(recount.branches.len(), branches.len());
+        // It also tells of the branch that holds the volume's name.
+        assert_eq!((recount.branches.len(), recount.volume), (branches.len() + 1, Some(host.volume().id())));
         assert_eq!(recount.commits, branches.iter().map(|branch| branch.tip - branch.parent.map_or(0, |cut| cut.seq)).sum::<u64>());
+        // What a fork has in sessions from before its cut is what was under way at its capture: no more
+        // than the forks that had an operation under way, and in each fork at most the one its thread sent again.
+        assert_eq!(recount.forks.len(), branches.len() - 1);
+        assert!(recount.forks.iter().all(|fork| fork.carried <= 1), "{:?}", recount.forks);
+        assert!(recount.forks.iter().map(|fork| fork.carried).sum::<u64>() <= self.in_flight as u64, "{:?}", recount.forks);
         let mut found = HashSet::new();
         for branch in &branches {
             let place = (branch.id, branch.parent);
@@ -774,7 +868,7 @@ fn every_branch_tells_what_its_clients_were_told() {
     let depth = tales.iter().map(|tale| tale.depth).max().unwrap();
     let said = format!("{forks} forks, {in_flight} with an operation in flight, {inherited} of these seen unknowingly, up to {depth} in a row; {restarts} restarts, {wakes} wakes, {crashes} crashes");
     eprintln!("{} runs: {said}", tales.len());
-    let tame = tales.len() >= 8 && (forks < 80 || in_flight < 30 || inherited < 1 || depth < 3 || restarts < 20 || wakes < 20 || crashes < 10);
+    let tame = tales.len() >= 8 && (forks < 80 || in_flight < 30 || inherited < 3 || depth < 3 || restarts < 20 || wakes < 20 || crashes < 10);
     assert!(!tame, "too tame: {said}");
 }
 

@@ -61,10 +61,12 @@ impl Link {
         let rest = self.ahead.split_off(end);
         let payload = Bytes::from(std::mem::replace(&mut self.ahead, rest)).slice(PREFIX..);
         let answer = Answer::decode(payload)?;
-        if answer.n != self.asked {
-            // A refusal of what the host could not even read has no number: it is worth more than the mismatch.
-            let why = answer.body.err().map_or_else(String::new, |refusal| format!(": {refusal:?}"));
-            return Err(io::Error::other(format!("an answer to question {}, not to {}{why}", answer.n, self.asked)));
+        // A refusal of what the host could not even read has no number. It is the host's answer
+        // all the same, and asking again would not make the host read it: so it is given, not
+        // made an error of the connection that the next try would get over.
+        let unread = answer.n == 0 && answer.body.is_err();
+        if answer.n != self.asked && !unread {
+            return Err(io::Error::other(format!("an answer to question {}, not to {}", answer.n, self.asked)));
         }
         Ok(answer)
     }
@@ -114,7 +116,7 @@ impl<F: Fn() -> bool> Wait<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fools_proto::wire::Reply;
+    use fools_proto::wire::{Refusal, Reply};
     use std::net::TcpListener;
 
     const LONG: Duration = Duration::from_secs(5);
@@ -158,6 +160,15 @@ mod tests {
         let error = |answer| open(vec![answer]).ask(0, question(), LONG, || true).unwrap_err();
         assert!(error(answer(5, Vec::new())).to_string().contains("not to 1"));
         assert_eq!(error(vec![0xff; 8]).kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_refusal_without_a_number_is_the_answer() {
+        let refusal = Refusal::Protocol("the caller speaks version 9, this is version 3".into());
+        let unread = Answer { n: 0, seq: 0, body: Err(refusal.clone()) }.encode().unwrap();
+        assert_eq!(open(vec![unread]).ask(0, question(), LONG, || true).unwrap().body, Err(refusal));
+        // Only a refusal: anything else without the question's number is not an answer to it.
+        assert!(open(vec![answer(0, Vec::new())]).ask(0, question(), LONG, || true).is_err());
     }
 
     #[test]

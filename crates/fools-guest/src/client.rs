@@ -2,29 +2,38 @@
 //! service, asked again on a new connection until it is answered or the
 //! daemon's patience is over. Knows nothing of FUSE.
 //!
-//! Five things make this safe, and all happen under the one lock on the
+//! Six things make this safe, and all happen under the one lock on the
 //! connection:
 //!
-//! * A connection begins with a hello that names this daemon's session, and is
-//!   never used again once the memory it was opened in was carried on from a
-//!   point: a fork must introduce itself anew.
+//! * A connection begins with a hello, and is never used again once the memory
+//!   it was opened in was carried on from a point: a fork must introduce itself
+//!   anew.
 //! * An operation keeps its number however often it is sent, so the host does it
 //!   once.
+//! * The session that an operation's number counts in is given by the host and
+//!   never made here. A machine is copied with all it knows and with its random
+//!   numbers, and a point can be started many times, even twice as one machine:
+//!   whatever a memory made for itself, its copies would make too. So a session
+//!   is good for the sequence it was given under and no other, and a memory that
+//!   finds itself carried on asks the host for a new one before it begins
+//!   anything.
+//! * An operation that was sent keeps its session as well, whatever the daemon
+//!   has taken since. It may have been done, and only under its own session and
+//!   number does the host know it again. That is also how the one operation that
+//!   was under way at a capture is done once in the parent and once in each fork.
 //! * `seen` is raised to an answer's version before anyone gets the answer. At
 //!   any hello, nothing this daemon ever gave out is of a later version.
-//! * An operation that was sent keeps its session as well, also if the daemon takes
-//!   another meanwhile: see [`Refusal::Collision`].
-//! * A hello says what the last answered one told this memory: its machine and
-//!   branch. The host makes a fork's branch from that and `seen`, so at every
-//!   instant `seen` must be a version of that branch which this memory was told;
-//!   see [`Client::hello`] for why it is.
+//! * A hello says what the last answered one told this memory: the volume, its
+//!   machine and branch, and the sequence that was said under. The host makes a
+//!   fork's branch from that and `seen`, so at every instant `seen` must be a
+//!   version of that branch which this memory was told; see [`Client::hello`]
+//!   for why it is.
 
 use crate::events::Events;
 use crate::link::Link;
 use fools_proto::wire::{Attached, Fill, Question, Refusal, Reply, Was, MAX_DATA};
 use fools_store::{Attr, Bytes, DirEntry, Ino, Op, OpResult, Seq, MAX_NAME};
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -47,12 +56,12 @@ pub struct Options {
 }
 
 /// What a hello says of this memory.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Own {
-    /// Names this daemon to the host for as long as it lives, and in every fork of it.
-    session: u128,
-    /// The sequence of the memory that the session was made in.
-    made_in: u64,
+    /// The session the host gave this memory to begin operations in, and the sequence it was
+    /// given under. Under another sequence it is not this memory's to begin anything in: a
+    /// copy has it too.
+    session: Option<(u128, u64)>,
     /// What the last answered hello said; `None` before the first.
     was: Option<Was>,
 }
@@ -78,8 +87,8 @@ pub struct Client {
     seen: AtomicU64,
     /// The number of the last operation.
     counter: AtomicU64,
-    /// What the last hello was answered.
-    greeted: Mutex<Option<Result<Attached, Refusal>>>,
+    /// What the last hello was answered, and the sequence it was said under.
+    greeted: Mutex<Option<(u64, Result<Attached, Refusal>)>>,
     /// How often another memory was found to use this one's session: 0 unless something is wrong.
     collisions: AtomicU64,
     /// Whether the last try failed: only the first failure of a row is logged.
@@ -162,37 +171,23 @@ fn name(name: &[u8]) -> Result<Bytes> {
     Ok(Bytes::copy_from_slice(name))
 }
 
-/// A new session.
-fn draw() -> io::Result<u128> {
-    let mut session = [0; 16];
-    File::open("/dev/urandom")?.read_exact(&mut session)?;
-    Ok(u128::from_le_bytes(session))
-}
-
-/// The session of a copy that was made before any hello was answered: another in each machine.
-/// It is mixed (FNV-1a) and not drawn: two forks of one point may draw the same random bytes.
-fn session_in(machine: &str, session: u128) -> u128 {
-    machine.bytes().fold(session, |mixed, byte| (mixed ^ u128::from(byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013B))
-}
-
 /// The host answered a question with an answer to another kind of question.
 fn mismatch() -> Fault {
     Fault::GaveUp("the host's answer does not fit the question".into())
 }
 
 /// Who and where the host says this daemon is, for the events.
-pub fn told(Attached { who, branch, origin }: &Attached) -> String {
+pub fn told(Attached { who, branch, origin, .. }: &Attached) -> String {
     let cut = origin.map_or_else(String::new, |origin| format!(" cut from branch {} at {}", origin.branch.0, origin.seq));
     format!("{} {:?} from={:?} branch={}{cut}", who.id, who.name, who.from, branch.0)
 }
 
 impl Client {
-    /// A client with a new session. Connects when first asked something.
-    pub fn new(options: Options, sequence: impl Fn() -> u64 + Send + Sync + 'static, events: Arc<Events>) -> io::Result<Self> {
-        let own = Own { session: draw()?, made_in: sequence(), was: None };
-        Ok(Self {
+    /// A client that knows nothing yet. It connects, and is given its session, when first asked something.
+    pub fn new(options: Options, sequence: impl Fn() -> u64 + Send + Sync + 'static, events: Arc<Events>) -> Self {
+        Self {
             options,
-            own: Mutex::new(own),
+            own: Mutex::default(),
             sequence: Box::new(sequence),
             events,
             link: Mutex::default(),
@@ -201,7 +196,7 @@ impl Client {
             greeted: Mutex::default(),
             collisions: AtomicU64::new(0),
             lost: AtomicBool::new(false),
-        })
+        }
     }
 
     /// What a capture of this machine and a start from that point make: a daemon with a
@@ -217,14 +212,21 @@ impl Client {
             link: Mutex::default(),
             seen: AtomicU64::new(self.seen()),
             counter: AtomicU64::new(self.counter()),
-            greeted: Mutex::new(self.greeted()),
+            greeted: Mutex::new(locked(&self.greeted).clone()),
             collisions: AtomicU64::new(self.collisions()),
             lost: AtomicBool::new(self.lost.load(Ordering::Relaxed)),
         }
     }
 
-    pub fn session(&self) -> u128 {
-        locked(&self.own).session
+    /// The session this memory begins operations in. `None` until the host has given it one,
+    /// and again from when it is carried on from a point until the host has given it another.
+    pub fn session(&self) -> Option<u128> {
+        self.own_in((self.sequence)())
+    }
+
+    /// The session that is this memory's own under `sequence`.
+    fn own_in(&self, sequence: u64) -> Option<u128> {
+        locked(&self.own).session.filter(|(_, given_in)| *given_in == sequence).map(|(session, _)| session)
     }
 
     /// How often an operation's number had been used by another memory with this session.
@@ -241,9 +243,17 @@ impl Client {
         self.seen.load(Ordering::Relaxed)
     }
 
-    /// What the last hello was answered; `None` before the first.
+    /// What the next hello says this memory was; `None` if no hello was ever answered in it.
+    #[doc(hidden)]
+    pub fn was(&self) -> Option<Was> {
+        locked(&self.own).was.clone()
+    }
+
+    /// What this memory's last hello was answered. `None` before the first, and in a memory
+    /// that was carried on from a point since: what was answered then was said of the other.
     pub fn greeted(&self) -> Option<Result<Attached, Refusal>> {
-        locked(&self.greeted).clone()
+        let sequence = (self.sequence)();
+        locked(&self.greeted).clone().filter(|(said_in, _)| *said_in == sequence).map(|(_, said)| said)
     }
 
     pub fn lookup(&self, parent: Ino, called: &[u8]) -> Result<Attr> {
@@ -350,14 +360,19 @@ impl Client {
 
     fn commit_with(&self, op: Op, fill: Fill) -> Result<Done> {
         let counter = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
-        self.commit_as(counter, op, fill)
+        self.commit_in(None, counter, op, fill)
     }
 
-    /// Sends the operation `counter` until it is answered. For itself only for tests: what a
-    /// thread that waited for the answer as the machine was captured goes on to do in the copy.
+    /// Sends the operation `counter`, which was sent in the session `sent_in` before, until it is
+    /// answered. For tests: what a thread that waited for the answer as the machine was captured
+    /// goes on to do in the copy. It has the session on its stack.
     #[doc(hidden)]
-    pub fn commit_as(&self, counter: u64, op: Op, fill: Fill) -> Result<Done> {
-        match self.ask(Question::Commit { counter, op, fill })? {
+    pub fn commit_as(&self, sent_in: u128, counter: u64, op: Op, fill: Fill) -> Result<Done> {
+        self.commit_in(Some(sent_in), counter, op, fill)
+    }
+
+    fn commit_in(&self, sent_in: Option<u128>, counter: u64, op: Op, fill: Fill) -> Result<Done> {
+        match self.ask_in(Question::Commit { counter, op, fill }, sent_in)? {
             (seq, Reply::Committed { result, duplicate, attr }) => Ok(Done { seq, result, duplicate, attr }),
             _ => Err(mismatch()),
         }
@@ -365,8 +380,11 @@ impl Client {
 
     /// Asks until there is an answer, and gives it with its version.
     fn ask(&self, question: Question) -> Result<(Seq, Reply)> {
+        self.ask_in(question, None)
+    }
+
+    fn ask_in(&self, question: Question, mut sent_in: Option<u128>) -> Result<(Seq, Reply)> {
         let until = Instant::now() + self.options.patience;
-        let mut sent_in = None;
         loop {
             let tried = self.once(&mut locked(&self.link), &question, &mut sent_in);
             match tried {
@@ -381,12 +399,14 @@ impl Client {
     /// One try, on the connection there is or on a new one. The connection is kept only if it answered.
     /// `sent_in` is the session an operation was first sent in. An earlier try may have done it, so
     /// it is sent in that one again: in another, the host would not know it for a repetition.
+    /// Whatever was not sent yet goes in this memory's own session, and if it has none under this
+    /// sequence, the hello asks for one.
     fn once(&self, kept: &mut Option<Open>, question: &Question, sent_in: &mut Option<u128>) -> Result<(Seq, Result<Reply, Refusal>), Miss> {
         let sequence = (self.sequence)();
-        let session = sent_in.unwrap_or_else(|| self.session());
+        let session = sent_in.or_else(|| self.own_in(sequence));
         let mut open = match kept.take() {
-            Some(open) if open.sequence == sequence && open.session == session => open,
-            _ => self.hello(sequence, session)?,
+            Some(open) if open.sequence == sequence && Some(open.session) == session => open,
+            _ => self.hello(sequence, session, None)?,
         };
         if matches!(question, Question::Commit { .. }) {
             *sent_in = Some(open.session);
@@ -401,10 +421,10 @@ impl Client {
                 *sent_in = None;
                 self.collisions.fetch_add(1, Ordering::Relaxed);
                 let mut own = locked(&self.own);
-                if own.session == open.session {
-                    own.session = draw()?;
+                if own.session.is_some_and(|(session, _)| session == open.session) {
+                    own.session = None;
                 }
-                self.events.add("COLLISION", format!("another memory uses session {:032x}; from now on this is {:032x}", open.session, own.session));
+                self.events.add("COLLISION", format!("another memory uses session {:032x}; this one asks the host for another", open.session));
                 // The host is not lost, and the next try says hello.
                 self.lost.store(true, Ordering::Relaxed);
                 Err(Miss::Again("the operation's number was used by another memory".into()))
@@ -417,7 +437,8 @@ impl Client {
         }
     }
 
-    /// Opens a connection and introduces this daemon. Call with `link` locked.
+    /// Opens a connection and introduces this daemon, for `session` or, with none, for one the
+    /// host gives. Not after `until`, if that is given. Call with `link` locked.
     ///
     /// `seen` is raised first and `was` set after. A capture between the two copies a
     /// thread that stands between them, and the copy sets `was` as well before it lets
@@ -425,28 +446,35 @@ impl Client {
     /// `was` changes its branch only at a fork's first hello. The new branch then ends where
     /// it was cut, at the `seen` that was sent, so that `seen` is a version of both branches.
     /// (Only this daemon could have made the new branch longer, and it has not been let on.)
-    fn hello(&self, sequence: u64, session: u128) -> Result<Open, Miss> {
-        let mut link = Link::open(self.options.host, self.options.local, CONNECT)?;
-        let Own { made_in, was, .. } = locked(&self.own).clone();
-        let new = was.is_none();
+    ///
+    /// What is kept of the answer is kept with the sequence the hello was said under, not the
+    /// one of the moment it is stored. A copy made in between stores the same, and the
+    /// sequence it then finds itself under is another: the session is not its own, what it
+    /// was told is not shown as said of it, and its next hello is known for a fork's.
+    fn hello(&self, sequence: u64, session: Option<u128>, until: Option<Instant>) -> Result<Open, Miss> {
+        let left = |most: Duration| until.map_or(most, |until| most.min(until.saturating_duration_since(Instant::now())));
+        if left(CONNECT).is_zero() {
+            return Err(Miss::Again("no time left to say hello in".into()));
+        }
+        let mut link = Link::open(self.options.host, self.options.local, left(CONNECT))?;
+        let was = locked(&self.own).was.clone();
         let hello = Question::Hello { session, seen: self.seen(), was };
-        let answer = link.ask(sequence, hello, ANSWER, || (self.sequence)() == sequence)?;
+        let answer = link.ask(sequence, hello, left(ANSWER), || (self.sequence)() == sequence)?;
         match answer.body {
-            Ok(Reply::Hello(attached)) if new && made_in != sequence => {
-                // This memory was copied before it was ever told anything. The host takes it for
-                // a new daemon, as it takes its other copies, and may put them all on one branch.
-                // With one session, one's operations would pass there for repetitions of another's.
-                // Nothing was ever sent in the old one: that takes an answered hello.
-                let session = session_in(&attached.who.id, session);
-                *locked(&self.own) = Own { session, made_in: sequence, was: None };
-                self.hello(sequence, session)
-            }
             Ok(Reply::Hello(attached)) => {
                 self.seen.fetch_max(answer.seq, Ordering::Relaxed);
                 self.lost.store(false, Ordering::Relaxed);
-                locked(&self.own).was = Some(Was { machine: attached.who.id.clone(), branch: attached.branch });
-                self.events.add("attached", format!("{} tip={} mark={sequence}", told(&attached), answer.seq));
-                *locked(&self.greeted) = Some(Ok(attached));
+                let mut own = locked(&self.own);
+                own.was = Some(Was { volume: attached.volume, machine: attached.who.id.clone(), branch: attached.branch, mark: sequence });
+                if session.is_none() {
+                    own.session = Some((attached.session, sequence));
+                }
+                drop(own);
+                let given = if session.is_none() { " (new)" } else { "" };
+                self.events
+                    .add("attached", format!("{} session={:032x}{given} tip={} mark={sequence}", told(&attached), attached.session, answer.seq));
+                let session = attached.session;
+                *locked(&self.greeted) = Some((sequence, Ok(attached)));
                 Ok(Open { sequence, session, link })
             }
             Ok(_) => Err(Miss::Again("a hello was answered with something else".into())),
@@ -454,7 +482,7 @@ impl Client {
                 if !self.lost.swap(true, Ordering::Relaxed) {
                     self.events.add("host-refuses", format!("{refusal:?}"));
                 }
-                *locked(&self.greeted) = Some(Err(refusal.clone()));
+                *locked(&self.greeted) = Some((sequence, Err(refusal.clone())));
                 Err(Miss::Never(refusal))
             }
             Err(refusal) => Err(Miss::Again(format!("{refusal:?}"))),
@@ -475,16 +503,16 @@ impl Client {
     }
 
     /// Says hello on a new connection whatever there was, and gives what it was
-    /// answered and after how many tries. Unlike other calls it does not wait
-    /// behind them for longer than `within`.
+    /// answered and after how many tries. It takes no longer than `within`, give or
+    /// take one look at the connection: not behind other calls, and not for an answer.
     pub fn greet(&self, within: Duration) -> (Result<Attached>, u32) {
         let until = Instant::now() + within;
         let mut tries = 0;
         loop {
             let tried = match self.link.try_lock() {
                 Err(TryLockError::WouldBlock) => Err(Miss::Again("another call has the connection".into())),
-                Err(TryLockError::Poisoned(poisoned)) => self.greet_on(&mut poisoned.into_inner(), &mut tries),
-                Ok(mut kept) => self.greet_on(&mut kept, &mut tries),
+                Err(TryLockError::Poisoned(poisoned)) => self.greet_on(&mut poisoned.into_inner(), &mut tries, until),
+                Ok(mut kept) => self.greet_on(&mut kept, &mut tries, until),
             };
             match tried {
                 Ok(attached) => return (Ok(attached), tries),
@@ -495,11 +523,11 @@ impl Client {
         }
     }
 
-    fn greet_on(&self, kept: &mut Option<Open>, tries: &mut u32) -> Result<Attached, Miss> {
+    fn greet_on(&self, kept: &mut Option<Open>, tries: &mut u32, until: Instant) -> Result<Attached, Miss> {
         *tries += 1;
         let sequence = (self.sequence)();
         *kept = None;
-        *kept = Some(self.hello(sequence, self.session())?);
+        *kept = Some(self.hello(sequence, self.own_in(sequence), Some(until))?);
         match self.greeted() {
             Some(Ok(attached)) => Ok(attached),
             _ => Err(Miss::Again("no hello was answered".into())),

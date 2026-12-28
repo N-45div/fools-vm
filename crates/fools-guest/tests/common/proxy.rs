@@ -3,7 +3,7 @@
 //! sees the same machine.
 
 use fools_proto::codec::{length, PREFIX};
-use fools_proto::wire::{Answer, Ask};
+use fools_proto::wire::{Answer, Ask, Reply};
 use fools_store::Bytes;
 use socket2::{Domain, Socket, Type};
 use std::io::{self, Read, Write};
@@ -50,6 +50,16 @@ pub fn start_with(
     fate: impl Fn(&Ask) -> Fate + Send + Sync + 'static,
     answered: impl Fn(&Ask, &Answer) + Send + Sync + 'static,
 ) -> Door {
+    start_knowing(host, move |ask, _| fate(ask), move |ask, answer, _| answered(ask, answer))
+}
+
+/// The same, and both are told the session of the question's connection: the one its hello
+/// was answered with, which a question itself does not name.
+pub fn start_knowing(
+    host: SocketAddr,
+    fate: impl Fn(&Ask, Option<u128>) -> Fate + Send + Sync + 'static,
+    answered: impl Fn(&Ask, &Answer, Option<u128>) + Send + Sync + 'static,
+) -> Door {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let at = listener.local_addr().unwrap();
     let (fate, answered) = (Arc::new(fate), Arc::new(answered));
@@ -68,23 +78,31 @@ pub fn start_with(
     Door { at, ended }
 }
 
-fn pass(mut daemon: TcpStream, to: SocketAddr, fate: &dyn Fn(&Ask) -> Fate, answered: &dyn Fn(&Ask, &Answer)) -> io::Result<()> {
+type Fated = dyn Fn(&Ask, Option<u128>) -> Fate;
+type Answered = dyn Fn(&Ask, &Answer, Option<u128>);
+
+fn pass(mut daemon: TcpStream, to: SocketAddr, fate: &Fated, answered: &Answered) -> io::Result<()> {
     let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
     socket.bind(&SocketAddr::new(daemon.peer_addr()?.ip(), 0).into())?;
     socket.connect(&to.into())?;
     let mut host = TcpStream::from(socket);
     daemon.set_nodelay(true)?;
     host.set_nodelay(true)?;
+    let mut session = None;
     loop {
         let question = frame(&mut daemon)?;
         let ask = Ask::decode(Bytes::copy_from_slice(&question[PREFIX..]))?;
-        let fate = fate(&ask);
+        let fate = fate(&ask, session);
         if fate == Fate::LoseQuestion {
             return Ok(());
         }
         host.write_all(&question)?;
         let answer = frame(&mut host)?;
-        answered(&ask, &Answer::decode(Bytes::copy_from_slice(&answer[PREFIX..]))?);
+        let said = Answer::decode(Bytes::copy_from_slice(&answer[PREFIX..]))?;
+        if let Ok(Reply::Hello(attached)) = &said.body {
+            session = Some(attached.session);
+        }
+        answered(&ask, &said, session);
         if fate == Fate::LoseAnswer {
             return Ok(());
         }

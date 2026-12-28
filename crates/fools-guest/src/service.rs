@@ -33,8 +33,11 @@ struct Service {
 
 impl Service {
     fn begin(&self, config: &Config) -> Result<()> {
+        // Without the page a fork would go on as its parent, on its parent's branch and in its
+        // parent's session, and nothing here could notice. Why there is none is in the events.
+        anyhow::ensure!(self.state.page.is_some(), "no comeback page: a fork could not be told from its parent, so the volume is not mounted");
         let options = Options { host: config.host, local: config.local, patience: Duration::from_millis(config.wait_ms) };
-        let client = Arc::new(Client::new(options, self.state.sequence(), Arc::clone(&self.state.events)).context("cannot make a session")?);
+        let client = Arc::new(Client::new(options, self.state.sequence(), Arc::clone(&self.state.events)));
         self.state.connect(Arc::clone(&client));
         let session = mount::mount(Files::new(client)?, config)?;
         *self.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
