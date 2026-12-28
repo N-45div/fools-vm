@@ -1,8 +1,11 @@
 #!/bin/bash
-# Plants known bugs in a copy of crates/fools-store, one at a time, and reports
-# whether the crate's tests notice. The real tree is only read.
+# Plants known bugs in a copy of the crates, one at a time, and reports whether
+# the tests notice. A bug in the store is run against the store's tests, one in
+# the service against those of the protocol, the host and the guest. The real
+# tree is only read. The guest's tests need /dev/fuse to notice all.
 #
 #   scripts/mutants              every mutant
+#   scripts/mutants store        those of the store; `service` the others
 #   scripts/mutants NAME...      only these
 #   scripts/mutants --list       their names
 #
@@ -22,14 +25,17 @@
 set -uo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
-names=() files=() olds=() news=() notes=()
+names=() suites=() files=() olds=() news=() notes=()
 
 # mutant NAME FILE OLD NEW [WHY-IT-IS-EXPECTED-TO-SURVIVE]
+# FILE is in the sources of $crate, and the tests of $suite must notice.
 mutant() {
-    names+=("$1") files+=("$2") olds+=("$3") news+=("$4") notes+=("${5:-}")
+    names+=("$1") suites+=("$suite") files+=("$crate/src/$2") olds+=("$3") news+=("$4") notes+=("${5:-}")
 }
 
 no_fsync="expected: no in-process test can see a missing fsync, the page cache answers for the disk"
+
+suite=store crate=fools-store
 
 # ---- mem.rs: branches, versions, operation ids ----
 
@@ -159,6 +165,201 @@ mutant session-id-cut-to-64-bits codec.rs \
     'out.extend_from_slice(&r.id.session.to_le_bytes());' \
     'out.extend_from_slice(&u128::from(r.id.session as u64).to_le_bytes());'
 
+# ---- the service: what the host does at a hello ----
+
+suite=service crate=fools-host
+
+mutant fork-put-on-its-parents-branch committer.rs \
+    'if was.machine == who.id {
+            return Ok(self.recorded(&who.id));' \
+    'if true {
+            return Ok(self.recorded(&was.machine));'
+
+mutant fork-cut-at-the-parents-tip committer.rs \
+    'let cut = Version { branch: was.branch, seq: seen };' \
+    'let cut = Version { branch: was.branch, seq: tip };'
+
+mutant bindings-by-session-alone committer.rs \
+    'self.bound.entry(session).or_default().insert(who.id.clone(), Binding { branch, conn });' \
+    'self.bound.insert(session, HashMap::from([(who.id.clone(), Binding { branch, conn })]));'
+
+mutant identity-from-the-hello server.rs \
+    'let caller = Caller { conn, session };' \
+    'let caller = Caller { conn, session };
+    let who = was.as_ref().map_or(who.clone(), |was| fools_proto::wire::Who { id: was.machine.clone(), ..who.clone() });'
+
+mutant no-mark-check server.rs \
+    '_ if ask.mark != hello.mark =>' \
+    '_ if false =>'
+
+mutant branch-made-without-a-look committer.rs \
+    'match self.branches.get(&who.id) {' \
+    'match None::<&(BranchId, Version)> {'
+
+mutant branches-not-read-at-open volume.rs \
+    'let branches = store.branches();' \
+    'let branches = Vec::new();'
+
+mutant seen-beyond-the-tip-accepted committer.rs \
+    'if seen > tip {' \
+    'if false {'
+
+mutant contradiction-accepted committer.rs \
+    'if branch != was.branch {' \
+    'if false {'
+
+mutant late-hello-of-a-crashed-daemon-accepted committer.rs \
+    '.any(|bound| bound.conn > conn)' \
+    '.any(|_| false)'
+
+mutant late-hello-takes-the-session-back committer.rs \
+    '.is_some_and(|bound| bound.conn > conn)' \
+    '.is_some_and(|_| false)'
+
+mutant commit-on-any-connection committer.rs \
+    '.find(|bound| bound.conn == conn)' \
+    '.find(|_| true)'
+
+mutant hello-answered-before-the-queue committer.rs \
+    'hellos.push((self.attach(&mut store, caller, who, seen, was), answer));' \
+    'let attached = self.attach(&mut store, caller, who, seen, was);
+                    let seq = attached.as_ref().map_or(0, |attached| tip(&store, attached.branch));
+                    let _ = answer.send((seq, attached.map(Reply::Hello)));
+                    if false {
+                        hellos.push((Err::<Attached, _>(Refusal::Fenced), oneshot::channel().0));
+                    }'
+
+mutant duplicate-not-compared committer.rs \
+    'duplicate: true, .. }) if !repeats(store, seq, &one) =>' \
+    'duplicate: true, .. }) if !repeats(store, seq, &one) && false =>'
+
+mutant filled-in-end-taken-for-a-collision committer.rs \
+    'if fill.end => (ino, data) == (to, written),' \
+    'if false => (ino, data) == (to, written),'
+
+mutant filled-in-time-taken-for-a-collision committer.rs \
+    '(fill.atime || atime_ns == atime)' \
+    '(atime_ns == atime)'
+
+# ---- the service: the recount of a log (`fools-host check`) ----
+# A checker that cannot find a fault proves nothing by finding none.
+
+mutant recount-misses-a-gap check.rs \
+    'if record.seq != after + 1 {' \
+    'if record.seq != after + 1 && record.seq == 0 {'
+
+mutant recount-misses-an-operation-done-twice check.rs \
+    'if let Some(first) = versions.insert(record.id, record.seq) {' \
+    'if let Some(first) = versions.insert(record.id, record.seq).filter(|_| false) {'
+
+mutant recount-does-not-compare-a-fork-with-its-parent check.rs \
+    'if let Some(at) = (0..shared).find(|&at| theirs.get(at) != Some(&page[at])) {' \
+    'if let Some(at) = (0..shared).find(|&at| theirs.get(at).is_none() && page.is_empty()) {'
+
+mutant recount-reads-the-first-page-only check.rs \
+    "'pages: while after < info.tip {" \
+    "'pages: while after < info.tip.min(PAGE as u64) {"
+
+mutant recount-accepts-a-cut-its-parent-never-reached check.rs \
+    'if from.seq > tip {' \
+    'if from.seq > tip && from.seq == 0 {'
+
+mutant recount-accepts-two-branches-of-one-machine check.rs \
+    'if let Some(first) = keys.insert(key, info.id) {' \
+    'if let Some(first) = keys.insert(key, info.id).filter(|_| false) {'
+
+mutant recount-accepts-a-history-that-ends-early check.rs \
+    'if page.is_empty() {
+            faults.add(' \
+    'if page.is_empty() {
+            break;
+        }
+        if false {
+            faults.add('
+
+# ---- the service: the daemon ----
+
+crate=fools-guest
+
+mutant old-connection-used-again client.rs \
+    'Some(open) if open.sequence == sequence && open.session == session => open,' \
+    'Some(open) if open.session == session => open,'
+
+mutant answer-to-the-parent-used link.rs \
+    'if !(wait.go_on)() {
+            return Err(came_back());
+        }
+        let rest' \
+    'let rest'
+
+mutant new-counter-for-each-try client.rs \
+    'loop {
+            let tried = self.once(&mut locked(&self.link), &question, &mut sent_in);' \
+    'let (mut question, mut first) = (question, true);
+        loop {
+            if let (false, Question::Commit { counter, .. }) = (first, &mut question) {
+                *counter = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
+            }
+            first = false;
+            let tried = self.once(&mut locked(&self.link), &question, &mut sent_in);'
+
+mutant sent-operation-moved-to-a-new-session client.rs \
+    'let session = sent_in.unwrap_or_else(|| self.session());' \
+    'let session = self.session();'
+
+mutant session-kept-after-a-collision client.rs \
+    'own.session = draw()?;' \
+    ''
+
+mutant seen-raised-after-the-answer-is-out client.rs \
+    'self.seen.fetch_max(answer.seq, Ordering::Relaxed);
+                *kept' \
+    '// This one only when the next one comes.
+                static LATE: Mutex<std::collections::BTreeMap<u128, Seq>> = Mutex::new(std::collections::BTreeMap::new());
+                let late = locked(&LATE).insert(self.session(), answer.seq);
+                self.seen.fetch_max(late.unwrap_or(0), Ordering::Relaxed);
+                *kept'
+
+mutant seen-not-raised-by-a-commit client.rs \
+    'self.seen.fetch_max(answer.seq, Ordering::Relaxed);
+                *kept' \
+    'if !matches!(body, Ok(Reply::Committed { .. })) {
+                    self.seen.fetch_max(answer.seq, Ordering::Relaxed);
+                }
+                *kept'
+
+mutant seen-not-raised-by-a-hello client.rs \
+    'self.seen.fetch_max(answer.seq, Ordering::Relaxed);
+                self.lost' \
+    'self.lost'
+
+mutant was-kept-from-the-first-hello client.rs \
+    'locked(&self.own).was = Some(Was { machine: attached.who.id.clone(), branch: attached.branch });' \
+    'locked(&self.own).was.get_or_insert(Was { machine: attached.who.id.clone(), branch: attached.branch });'
+
+mutant untold-copies-share-a-session client.rs \
+    'if new && made_in != sequence =>' \
+    'if new && made_in != sequence && false =>'
+
+mutant no-hello-before-a-capture service.rs \
+    'let what = if moment == Hook::BeforeCapture { "who-before-capture" } else { "who-in-hook" };' \
+    'if moment == Hook::BeforeCapture {
+            return Ok(Response::new(HookAnswer { done: true }));
+        }
+        let what = "who-in-hook";'
+
+# ---- the service: the messages ----
+
+crate=fools-proto
+
+mutant origin-without-its-version codec.rs \
+    'out.u64(origin.seq);' \
+    'out.u64(0);'
+
+mutant seen-cut-to-32-bits codec.rs \
+    'out.u64(*seen);' \
+    'out.u64(u64::from(*seen as u32));'
+
 # ---- running them ----
 
 if [ "${1:-}" = --list ]; then
@@ -166,7 +367,7 @@ if [ "${1:-}" = --list ]; then
     exit
 fi
 for want in "$@"; do
-    [[ " ${names[*]} " == *" $want "* ]] || { echo "mutants: no mutant named $want" >&2; exit 2; }
+    [[ " store service ${names[*]} " == *" $want "* ]] || { echo "mutants: no mutant named $want" >&2; exit 2; }
 done
 
 work=$(mktemp -d "$HOME/fools-mutants.XXXXXX") || exit 2
@@ -174,21 +375,31 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/tree"
 cp "$root/Cargo.toml" "$root/Cargo.lock" "$work/tree/"
 cp -r "$root/crates" "$work/tree/"
-src=$work/tree/crates/fools-store/src
+src=$work/tree/crates
 cp -r "$src" "$work/original"
 export CARGO_TARGET_DIR=$work/target CARGO_TERM_COLOR=never
 cd "$work/tree" || exit 2
 
-# Runs the suite on the copy. Sets `outcome` and `failed`, the failed tests.
+# Whether mutant $1 was asked for with the arguments after it.
+wanted() {
+    local i=$1; shift
+    [ $# -eq 0 ] || [[ " $* " == *" ${names[$i]} "* || " $* " == *" ${suites[$i]} "* ]]
+}
+
+# Runs the suite $1 on the copy. Sets `outcome` and `failed`, the failed tests.
 run_tests() {
+    local packages=(-p fools-store)
+    [ "$1" = store ] || packages=(-p fools-proto -p fools-host -p fools-guest)
     failed=
-    if ! cargo test --locked -p fools-store --no-run >"$work/out" 2>&1; then
+    if ! cargo test --locked "${packages[@]}" --no-run >"$work/out" 2>&1; then
         outcome=build-error
         return
     fi
-    timeout 600 cargo test --locked -p fools-store --no-fail-fast >"$work/out" 2>"$work/err"
+    timeout 600 cargo test --locked "${packages[@]}" --no-fail-fast >"$work/out" 2>"$work/err"
     local status=$?
-    failed=$(sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' "$work/out" | sort -u | paste -sd ' ')
+    # By the heading of what each printed: the line with its outcome can be broken up by
+    # what a daemon in the same process says meanwhile.
+    failed=$(sed -n 's/^---- \(.*\) stdout ----$/\1/p' "$work/out" | sort -u | paste -sd ' ')
     if [ $status -eq 0 ]; then
         outcome=survived
     elif [ $status -ne 124 ] && [ -n "$failed" ]; then
@@ -207,24 +418,31 @@ replace_once() {
     printf '%s\n' "${text/"$2"/"$3"}" >"$1"
 }
 
-run_tests
-if [ "$outcome" != survived ]; then
-    cat "$work/out" "$work/err" 2>/dev/null | tail -40
-    echo "mutants: the unmodified copy is not green ($outcome): $failed" >&2
-    exit 1
-fi
-echo "unmodified copy: green, $(awk '/^test result/ { n += $4 } END { print n }' "$work/out") tests"
+for suite in store service; do
+    needed=
+    for i in "${!names[@]}"; do
+        if [ "${suites[$i]}" = $suite ] && wanted "$i" "$@"; then needed=yes; fi
+    done
+    [ -n "$needed" ] || continue
+    run_tests $suite
+    if [ "$outcome" != survived ]; then
+        cat "$work/out" "$work/err" 2>/dev/null | tail -40
+        echo "mutants: the unmodified copy is not green ($suite, $outcome): $failed" >&2
+        exit 1
+    fi
+    echo "unmodified copy, $suite: green, $(awk '/^test result/ { n += $4 } END { print n }' "$work/out") tests"
+done
 echo
 
 caught=0 total=0 bad=0 survivors=()
-printf '%-36s %-14s %s\n' MUTANT OUTCOME 'FAILED TESTS, OR A NOTE'
+printf '%-42s %-14s %s\n' MUTANT OUTCOME 'FAILED TESTS, OR A NOTE'
 for i in "${!names[@]}"; do
     name=${names[$i]}
-    [ $# -eq 0 ] || [[ " $* " == *" $name "* ]] || continue
+    wanted "$i" "$@" || continue
     total=$((total + 1))
     file=$src/${files[$i]}
     if replace_once "$file" "${olds[$i]}" "${news[$i]}"; then
-        run_tests
+        run_tests "${suites[$i]}"
     else
         outcome=pattern-error failed=
     fi
@@ -238,7 +456,7 @@ for i in "${!names[@]}"; do
         build-error) bad=$((bad + 1)) note=$(grep -m1 '^error' "$work/out") ;;
         *) bad=$((bad + 1)) note="failed tests named: ${failed:-none}" ;;
     esac
-    printf '%-36s %-14s %s\n' "$name" "$outcome" "$note"
+    printf '%-42s %-14s %s\n' "$name" "$outcome" "$note"
 done
 
 echo
