@@ -8,7 +8,7 @@
 //! finds nothing the store has not refused already: it counts again what the store
 //! promises. For every branch:
 //!
-//! * the store knows it and its parent, and reads them;
+//! * the store knows it and its parent, reads them, and has the parent in its list;
 //! * its tip is the same in the list of branches and when the store is asked for it;
 //! * its versions are 1, 2, 3, … up to its tip, with no gap and none beyond;
 //! * no operation id stands in its history twice;
@@ -22,6 +22,12 @@
 //! or its branches, other than they are. What the store will not read is a fault of
 //! the branch it was asked about, and the recount goes on with the others. It counts
 //! the records it read, not the tips it was told.
+//!
+//! How far it reads is what the store itself tells. A history is read up to the
+//! lesser of its two tips, and one page beyond at most. A branch whose tip the store
+//! will not tell is not read past its first page: nothing says where it ends. A
+//! parent's side is read up to the parent's lesser tip, and no further once a page
+//! does not go on from the one before.
 //!
 //! Beyond the store it checks one promise of the service: in the whole volume, one
 //! operation id is one operation. The host hands out a session for one run of one
@@ -57,7 +63,7 @@
 //!
 //! For each id the recount keeps where it was first seen, a print of all but what
 //! the host fills in, and what a question could still have named or left to the
-//! host to give every record of the id read so far: not the operation, whose bytes
+//! host to give every record of the id taken so far: not the operation, whose bytes
 //! may be many. Two operations that differ in that rest have one print only by a
 //! chance too small to count. It asks the store where a file ended only for a write
 //! whose id it has read before: in a log the service wrote those are the operations
@@ -343,6 +349,8 @@ pub fn check(store: &impl Store) -> Result<Report> {
     let mut keys: HashMap<&str, BranchId> = HashMap::new();
     // Every operation id in the own part of a branch read so far, where it was first seen.
     let mut ids: HashMap<OpId, First> = HashMap::new();
+    // The tip the list tells of each branch.
+    let listed: HashMap<BranchId, Seq> = branches.iter().map(|info| (info.id, info.tip)).collect();
     for (at, info) in branches.iter().enumerate() {
         let mut faults = Faults { of: called(info), told: 0, all: &mut report.faults, untold: &mut report.untold };
         if info.id.0 != at as u64 {
@@ -358,7 +366,7 @@ pub fn check(store: &impl Store) -> Result<Report> {
             (key, parent) => faults.add(format!("it has the key {key:?} and the parent {parent:?}: only the main branch has neither")),
         }
         let name = named(info.key.as_deref());
-        let (line, counted) = branch(store, info, name.is_none().then_some(&mut ids), &mut faults);
+        let (line, counted) = branch(store, info, &listed, name.is_none().then_some(&mut ids), &mut faults);
         report.commits += counted.own;
         // The branch that holds the volume's name is no machine's, and no fork.
         if let Some(name) = name {
@@ -455,18 +463,31 @@ fn recount(path: &Path, mut say: impl FnMut(String)) -> anyhow::Result<bool> {
 
 /// One branch: its line, and what it has of its own. `ids` holds where each operation id was
 /// first seen in the own part of a branch read before; this one's own part is compared with
-/// it and added to it, unless it is `None`.
-fn branch(store: &impl Store, info: &BranchInfo, mut ids: Option<&mut HashMap<OpId, First>>, faults: &mut Faults) -> (String, Counted) {
-    // The cut, and the parent's tip if the parent is a branch made before this one.
+/// it and added to it, unless it is `None`. `listed` has the tip the list tells of each branch.
+fn branch(
+    store: &impl Store,
+    info: &BranchInfo,
+    listed: &HashMap<BranchId, Seq>,
+    mut ids: Option<&mut HashMap<OpId, First>>,
+    faults: &mut Faults,
+) -> (String, Counted) {
+    // The cut, and the parent's tip if the parent is a branch made before this one. The tip is
+    // the lesser of the two the store tells, as the parent's own history is read up to that:
+    // which two differ is told of the parent itself.
     let (cut, parent) = match info.parent {
         None => (0, None),
         Some(from) if from.branch >= info.id => {
             faults.add(format!("its parent is branch {}, which was not made before it", from.branch.0));
             (from.seq, None)
         }
-        Some(from) => match faults.read(store.tip(from.branch), || format!("its parent, branch {}", from.branch.0)) {
-            None => (from.seq, None),
-            Some(tip) => {
+        Some(from) => match (faults.read(store.tip(from.branch), || format!("its parent, branch {}", from.branch.0)), listed.get(&from.branch)) {
+            (None, _) => (from.seq, None),
+            (Some(_), None) => {
+                faults.add(format!("its parent, branch {}, is not in the list of branches", from.branch.0));
+                (from.seq, None)
+            }
+            (Some(asked), Some(&told)) => {
+                let tip = asked.min(told);
                 if from.seq > tip {
                     faults.add(format!("it was cut at version {}, and its parent's tip is {tip}", from.seq));
                 }
@@ -480,14 +501,15 @@ fn branch(store: &impl Store, info: &BranchInfo, mut ids: Option<&mut HashMap<Op
 
     // The tip in the list of branches is the one the store tells when asked for it. Where the two
     // differ the history is read up to the lesser: a store whose list tells a tip of the largest
-    // number, and whose history never ends, is not read for ever. A store that will not tell the
-    // tip will not read the branch either, which is told below.
-    let most = match store.tip(info.id) {
+    // number, and whose history never ends, is not read for ever. A tip the store will not tell
+    // leaves nothing to read up to: see where the first page is read.
+    let (most, untold) = match store.tip(info.id) {
         Ok(tip) if tip != info.tip => {
             faults.add(format!("the list of branches tells its tip as {}, and the store, asked for it, as {tip}", info.tip));
-            tip.min(info.tip)
+            (tip.min(info.tip), None)
         }
-        _ => info.tip,
+        Ok(_) => (info.tip, None),
+        Err(error) => (info.tip, Some(error)),
     };
     let mut versions: HashMap<OpId, Seq> = HashMap::new();
     // The sessions with a record at or below the cut, and those of the branch's own part.
@@ -500,6 +522,12 @@ fn branch(store: &impl Store, info: &BranchInfo, mut ids: Option<&mut HashMap<Op
     // Until the store gives no more: what it gives beyond the tip is a fault too.
     'pages: loop {
         let Some(page) = faults.read(store.tail(info.id, after, PAGE), || "it".into()) else { break };
+        // A store that does not know the branch has said so just now. One that reads it and will
+        // not tell its tip is told of here, and none of the branch is counted.
+        if let Some(error) = &untold {
+            faults.add(format!("the store reads it, and will not tell its tip: {error}"));
+            break;
+        }
         if page.is_empty() {
             if after < most {
                 faults.add(format!("its history ends at version {after}, and its tip is {most}"));
@@ -575,6 +603,11 @@ fn branch(store: &impl Store, info: &BranchInfo, mut ids: Option<&mut HashMap<Op
         while after < tip {
             let Some(page) = faults.read(store.tail(from, after, PAGE), || format!("its parent, branch {}", from.0)) else { break };
             let Some(last) = page.last() else { break };
+            // A page that does not go on from the last one would be asked for again and again.
+            if last.seq <= after {
+                faults.add(format!("its parent, branch {}, asked for what comes after version {after}, ends a page at version {}", from.0, last.seq));
+                break;
+            }
             after = last.seq.max(after + 1);
             for record in &page {
                 if let Some(mine) = own.get_mut(&record.id) {
