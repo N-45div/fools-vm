@@ -2,9 +2,19 @@
 //! messages. Their bytes are in [`crate::codec`].
 //!
 //! The daemon asks, the host answers, one question at a time on a connection.
-//! The first question is [`Question::Hello`] and only the first. Every question
-//! carries the `mark` of the memory it was asked in, and every answer the
-//! version of the volume it speaks of.
+//! The first question is [`Question::Knock`], the second [`Question::Hello`],
+//! and neither comes again. Every question carries the `mark` of the memory it
+//! was asked in, and every answer the version of the volume it speaks of.
+//!
+//! Why two questions to begin with. The host knows a caller by its address: it
+//! asks the worker which machine has it. But a question can lie in a queue while
+//! its machine is removed and its address given to another, and the worker,
+//! asked then, names the other. So the host asks the worker at the knock,
+//! answers with a word made for this connection, and takes a hello only if it
+//! gives that word back. Whoever does was there to hear it, after the worker
+//! had answered; an address is not given out again while its machine is there;
+//! so the machine the worker named is the one that says hello. What a machine
+//! that is gone left behind gets no further than its knock.
 
 use fools_store::{Attr, BranchId, Bytes, DirEntry, Ino, Op, OpResult, Seq, Version};
 
@@ -12,7 +22,7 @@ use fools_store::{Attr, BranchId, Bytes, DirEntry, Ino, Op, OpResult, Seq, Versi
 pub const PORT: u16 = 7070;
 
 /// The version of this protocol; a host refuses any other.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 
 /// The most file bytes, or bytes of directory entries, in one message.
 pub const MAX_DATA: usize = 1 << 20;
@@ -36,8 +46,13 @@ pub struct Ask {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Question {
-    /// Opens a connection for a session; it replaces the session's earlier one.
+    /// Begins a connection. Says nothing of the caller but its protocol; the host
+    /// answers with a [`Reply::Word`] once the worker has said whose address calls.
+    Knock,
+    /// Opens the connection for a session; it replaces the machine's earlier one.
     Hello {
+        /// The word this connection's knock was answered with: the caller was there to hear it.
+        word: u128,
         /// A session the host gave this memory before: to go on in it, or to send again an
         /// operation that was sent in it. Absent to be given a new one. A machine can be
         /// copied with all it knows and all its random numbers, so it makes no session itself.
@@ -115,6 +130,8 @@ pub struct Answer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
+    /// To a knock: a number made for this connection, which its hello must give back.
+    Word(u128),
     Hello(Attached),
     Attr(Attr),
     Entries {
@@ -159,8 +176,8 @@ pub struct Who {
 pub enum Refusal {
     /// The volume says no: an answer like any other, final.
     Volume { errno: i32, why: String },
-    /// The session has a newer connection in this machine; or this hello would make a
-    /// branch for a machine that has a newer connection of any session. Nothing was done.
+    /// The machine has a newer connection that said hello: this one's hello came
+    /// too late, or it may commit no more. Nothing was done.
     Fenced,
     /// The question was asked in other memory than the connection's hello. Nothing was done.
     MarkChanged,

@@ -5,9 +5,11 @@
 //! Six things make this safe, and all happen under the one lock on the
 //! connection:
 //!
-//! * A connection begins with a hello, and is never used again once the memory
-//!   it was opened in was carried on from a point: a fork must introduce itself
-//!   anew.
+//! * A connection begins with a knock and a hello, and is never used again once
+//!   the memory it was opened in was carried on from a point: a fork must
+//!   introduce itself anew. The hello gives back the word the host answered the
+//!   knock with, which shows the host that its caller is still there: see
+//!   `fools_proto::wire`.
 //! * An operation keeps its number however often it is sent, so the host does it
 //!   once.
 //! * The session that an operation's number counts in is given by the host and
@@ -457,9 +459,15 @@ impl Client {
             return Err(Miss::Again("no time left to say hello in".into()));
         }
         let mut link = Link::open(self.options.host, self.options.local, left(CONNECT))?;
+        let go_on = || (self.sequence)() == sequence;
+        let word = match link.ask(sequence, Question::Knock, left(ANSWER), go_on)?.body {
+            Ok(Reply::Word(word)) => word,
+            Ok(_) => return Err(Miss::Again("a knock was answered with something else".into())),
+            Err(refusal) => return Err(self.refused(sequence, refusal)),
+        };
         let was = locked(&self.own).was.clone();
-        let hello = Question::Hello { session, seen: self.seen(), was };
-        let answer = link.ask(sequence, hello, left(ANSWER), || (self.sequence)() == sequence)?;
+        let hello = Question::Hello { word, session, seen: self.seen(), was };
+        let answer = link.ask(sequence, hello, left(ANSWER), go_on)?;
         match answer.body {
             Ok(Reply::Hello(attached)) => {
                 self.seen.fetch_max(answer.seq, Ordering::Relaxed);
@@ -478,14 +486,22 @@ impl Client {
                 Ok(Open { sequence, session, link })
             }
             Ok(_) => Err(Miss::Again("a hello was answered with something else".into())),
-            Err(refusal @ (Refusal::Stranded(_) | Refusal::Protocol(_))) => {
+            Err(refusal) => Err(self.refused(sequence, refusal)),
+        }
+    }
+
+    /// What a refusal of a knock or a hello, said under `sequence`, means for the try. One that
+    /// asking again cannot change is kept as what this memory was told.
+    fn refused(&self, sequence: u64, refusal: Refusal) -> Miss {
+        match refusal {
+            Refusal::Stranded(_) | Refusal::Protocol(_) => {
                 if !self.lost.swap(true, Ordering::Relaxed) {
                     self.events.add("host-refuses", format!("{refusal:?}"));
                 }
                 *locked(&self.greeted) = Some((sequence, Err(refusal.clone())));
-                Err(Miss::Never(refusal))
+                Miss::Never(refusal)
             }
-            Err(refusal) => Err(Miss::Again(format!("{refusal:?}"))),
+            refusal => Miss::Again(format!("{refusal:?}")),
         }
     }
 

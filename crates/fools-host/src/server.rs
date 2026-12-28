@@ -1,11 +1,17 @@
 //! Speaks the protocol of `fools_proto::wire` with machines. A connection is
-//! known by its own peer address: at its hello the worker is asked which machine
+//! known by its own peer address: at its knock the worker is asked which machine
 //! has it, and that answer holds until the connection ends. Every connection is
 //! logged, and why it ended.
+//!
+//! The worker is asked before the caller is given its word, and a hello counts
+//! only with that word in it. So a hello is said by someone who was at that
+//! address after the worker had named its machine. A knock or a hello that a
+//! machine left behind as it was removed makes nothing, whoever has its address
+//! by the time the host reads it.
 
 use crate::committer::Greeting;
 use crate::log::log;
-use crate::volume::Volume;
+use crate::volume::{random, Volume};
 use crate::worker::Worker;
 use fools_proto::codec::{length, PREFIX};
 use fools_proto::wire::{Answer, Ask, Question, Refusal, Reply, MAX_TEXT};
@@ -18,7 +24,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-/// How long a new connection may take to say hello, and an answer to be taken.
+/// How long a new connection may take to knock and to say hello, and an answer to be taken.
 const PROMPT: Duration = Duration::from_secs(10);
 /// How long the worker may take to say who calls. Within a daemon's patience for one answer.
 const WHO: Duration = Duration::from_secs(2);
@@ -57,19 +63,38 @@ pub async fn serve(listener: TcpListener, worker: Worker, volume: Volume) {
 /// One connection, until its caller closes it or is refused. Returns how it ended.
 async fn speak(mut stream: TcpStream, peer: SocketAddr, conn: u64, worker: &Worker, volume: &Volume) -> io::Result<String> {
     stream.set_nodelay(true)?;
-    let hello = match next(&mut stream, PROMPT).await? {
+    let knock = match next(&mut stream, PROMPT).await? {
         None => return Ok("closed without a word".into()),
         Some(Ok(ask)) => ask,
         Some(Err(why)) => return refuse(&mut stream, 0, Refusal::Protocol(why)).await,
     };
-    let Question::Hello { session, seen, was } = hello.body else {
-        return refuse(&mut stream, hello.n, Refusal::Protocol("the first question is not a hello".into())).await;
-    };
+    if knock.body != Question::Knock {
+        return refuse(&mut stream, knock.n, Refusal::Protocol("the first question is not a knock".into())).await;
+    }
+    // First the worker, then the word: see the top of this file.
     let who = match timeout(WHO, worker.who_is(peer.ip())).await {
         Ok(Ok(who)) => who,
-        Ok(Err(why)) => return refuse(&mut stream, hello.n, Refusal::Unplaced(why.chars().take(MAX_TEXT / 4).collect())).await,
-        Err(_) => return refuse(&mut stream, hello.n, Refusal::Unplaced("the worker does not answer".into())).await,
+        Ok(Err(why)) => return refuse(&mut stream, knock.n, Refusal::Unplaced(why.chars().take(MAX_TEXT / 4).collect())).await,
+        Err(_) => return refuse(&mut stream, knock.n, Refusal::Unplaced("the worker does not answer".into())).await,
     };
+    let word = random()?;
+    send(&mut stream, Answer { n: knock.n, seq: 0, body: Ok(Reply::Word(word)) }).await?;
+    let hello = match next(&mut stream, PROMPT).await? {
+        // Also what a machine that was removed leaves: the word went to nobody.
+        None => return Ok(format!("closed after its knock; its address is {}'s", who.id)),
+        Some(Ok(ask)) => ask,
+        Some(Err(why)) => return refuse(&mut stream, 0, Refusal::Protocol(why)).await,
+    };
+    let Question::Hello { word: given, session, seen, was } = hello.body else {
+        return refuse(&mut stream, hello.n, Refusal::Protocol("the second question is not a hello".into())).await;
+    };
+    if given != word {
+        return refuse(&mut stream, hello.n, Refusal::Protocol("the hello does not give back the word its knock was answered with".into())).await;
+    }
+    // A copy of the memory that knocked: it has the word too, and is not the one that heard it.
+    if hello.mark != knock.mark {
+        return refuse(&mut stream, hello.n, Refusal::MarkChanged).await;
+    }
     let (tip, said) = volume.hello(Greeting { conn, mark: hello.mark, who, session, seen, was }).await;
     let branch = match said {
         Ok(Reply::Hello(attached)) => {
@@ -102,7 +127,7 @@ async fn speak(mut stream: TcpStream, peer: SocketAddr, conn: u64, worker: &Work
         let (seq, body) = match ask.body {
             // Another memory speaks: a fork that was given its parent's address and with it this connection.
             _ if ask.mark != hello.mark => (0, Err(Refusal::MarkChanged)),
-            Question::Hello { .. } => (0, Err(Refusal::Protocol("a second hello on one connection".into()))),
+            Question::Knock | Question::Hello { .. } => (0, Err(Refusal::Protocol("a second knock or hello on one connection".into()))),
             Question::Commit { counter, op, fill } => volume.commit(conn, counter, op, fill).await,
             read => volume.read(branch, read).await,
         };

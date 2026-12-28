@@ -299,7 +299,9 @@ impl Committer {
         if branch != was.branch {
             return stranded(format!("it was on branch {}, and the volume has that machine on {}", was.branch.0, branch.0));
         }
-        // A version this volume never had. With the volume's name checked this is not expected.
+        // A version this volume never had. The name is the volume's and yet the memory is ahead
+        // of it: an older copy of the log was put in its place. This catches it only while the
+        // copy is shorter than what the memory saw; see the top of `volume.rs`.
         if seen > end {
             return stranded(format!("it has seen version {seen} of branch {}, which ends at {end}", was.branch.0));
         }
@@ -307,8 +309,10 @@ impl Committer {
             return Ok(self.recorded(&who.id));
         }
         // Told who it is under this very mark, the memory was not carried on from a point
-        // since, so it is still in that machine. The worker was asked too late: the machine
-        // is gone and its address is another's by now. Nothing is made for a word of the dead.
+        // since, so it is still in that machine: and the worker names another. A hello is said
+        // by whoever has its address when the worker is asked (see `server.rs`), so this is not
+        // a word of a machine that is gone: one of the worker's two answers was wrong. Nothing
+        // is made on a contradiction, and the next hello may find the worker of one mind.
         if mark == was.mark {
             log!("a hello of machine {} came from the address machine {} has now: not placed", was.machine, who.id);
             return Err(Refusal::Unplaced(format!("this memory is machine {}'s, and its address is now machine {}'s", was.machine, who.id)));

@@ -88,6 +88,12 @@ fn ask(stream: &mut TcpStream, n: u64, body: Question) -> Answer {
     answer(stream)
 }
 
+/// Knocks as question 1 and says hello as question 2, with the word the knock was answered with.
+fn hello(stream: &mut TcpStream, session: Option<u128>) -> Answer {
+    let Answer { n: 1, seq: 0, body: Ok(Reply::Word(word)) } = ask(stream, 1, Question::Knock) else { panic!("the knock was not answered") };
+    ask(stream, 2, Question::Hello { word, session, seen: 0, was: None })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn it_says_who_calls_and_keeps_what_it_acknowledged_when_killed() {
     let dir = Scratch::new("keep");
@@ -99,17 +105,14 @@ async fn it_says_who_calls_and_keeps_what_it_acknowledged_when_killed() {
     let mut stream = TcpStream::connect(&host.at).unwrap();
     let who = Who { id: "mch_1".into(), name: "one".into(), from: Some("pnt_1".into()) };
     // The first hello is given a session and told the volume's name; whoever has them says them from then on.
-    let Answer { n: 1, seq: 0, body: Ok(Reply::Hello(attached)) } = ask(&mut stream, 1, Question::Hello { session: None, seen: 0, was: None }) else {
-        panic!("the hello was not answered")
-    };
+    let Answer { n: 2, seq: 0, body: Ok(Reply::Hello(attached)) } = hello(&mut stream, None) else { panic!("the hello was not answered") };
     assert_eq!((&attached.who, attached.branch, attached.origin), (&who, BranchId::MAIN, None));
     let (volume, session) = (attached.volume, attached.session);
-    let hello = || Question::Hello { session: Some(session), seen: 0, was: None };
     let commit = || {
         let op = Op::Create { parent: ROOT_INO, name: Bytes::from_static(b"\xff not text"), mode: 0o644 };
         Question::Commit { counter: 1, op, fill: Fill::default() }
     };
-    let made = ask(&mut stream, 2, commit());
+    let made = ask(&mut stream, 3, commit());
     assert!(matches!(made.body, Ok(Reply::Committed { result: OpResult::Created(2), duplicate: false, .. })), "{made:?}");
     drop(host); // SIGKILL
     assert!(dir.0.join("store/volume.log").exists());
@@ -117,10 +120,10 @@ async fn it_says_who_calls_and_keeps_what_it_acknowledged_when_killed() {
     let host = dir.start();
     let mut stream = TcpStream::connect(&host.at).unwrap();
     // The same volume after the kill, and the session still names its operation.
-    let after = ask(&mut stream, 1, hello());
+    let after = hello(&mut stream, Some(session));
     assert!(matches!(&after.body, Ok(Reply::Hello(attached)) if (attached.volume, attached.session) == (volume, session)), "{after:?}");
     assert_eq!(after.seq, 1);
-    let again = ask(&mut stream, 2, commit());
+    let again = ask(&mut stream, 3, commit());
     assert!(matches!(again.body, Ok(Reply::Committed { result: OpResult::Created(2), duplicate: true, .. })), "{again:?}");
 }
 
@@ -136,7 +139,7 @@ fn it_refuses_nonsense_and_lives_on() {
     }
     // Nobody is on the worker's socket here.
     let mut stream = TcpStream::connect(&host.at).unwrap();
-    assert!(matches!(ask(&mut stream, 1, Question::Hello { session: None, seen: 0, was: None }).body, Err(Refusal::Unplaced(_))));
+    assert!(matches!(ask(&mut stream, 1, Question::Knock).body, Err(Refusal::Unplaced(_))));
 }
 
 #[test]

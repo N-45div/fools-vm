@@ -17,12 +17,13 @@ mod proxy;
 use common::{address, client, fork, Host, Machines};
 use fools_guest::client::{Changes, Client, Done, Fault, Options, Time};
 use fools_guest::events::Events;
-use fools_proto::wire::{Answer, Attached, Fill, Question, Refusal, Reply, Was};
+use fools_proto::wire::{Answer, Ask, Attached, Fill, Question, Refusal, Reply, Was};
 use fools_store::{BranchId, MemStore, Op, OpId, OpResult, Record, Request, Seq, Store, Version, ROOT_INO};
-use play::{any_op, create, names, unlink, Dice, Raw, LONG};
+use play::{any_op, create, left_behind, names, unlink, Dice, Raw, LONG};
 use proxy::{Door, Fate};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
@@ -396,10 +397,10 @@ fn a_memory_the_volume_cannot_place_is_refused_and_nothing_is_made() {
         connection.volume ^= 1;
         assert_eq!(connection.hello_as(9, "mch_2", MAIN, 0).unwrap().branch, MAIN, "machine {n}");
     }
-    // A hello of mch_2 that was held up until mch_2 was gone and mch_6 had its address: it is not carried on since.
+    // A memory that was told under this very mark that it is mch_2, and calls from mch_6's address: the worker contradicts itself.
     let mut held_up = Raw::open(&host, 6);
     let was = Some(Was { volume: held_up.volume, machine: "mch_2".into(), branch: MAIN, mark: 4 });
-    let said = held_up.ask(4, Question::Hello { session: Some(9), seen: 2, was }).unwrap().body;
+    let said = held_up.say(4, Some(9), 2, was);
     assert!(matches!(said, Err(Refusal::Unplaced(_))), "{said:?}");
     // The daemon does not ask for long, and its programs get an error.
     let late = fork(&parent, host.at, 3, 1);
@@ -408,6 +409,113 @@ fn a_memory_the_volume_cannot_place_is_refused_and_nothing_is_made() {
     assert!(matches!(fault, Fault::Refused(Refusal::Stranded(_))) && fault.errno() == libc::EIO, "{fault:?}");
     assert!(begun.elapsed() < LONG / 2);
     assert_eq!((host.branches(), [MAIN, FIRST].map(|branch| host.history_of(branch))), (before, histories));
+}
+
+/// A machine sent its knock and its hello in one go and was gone, and its address was `now`'s
+/// before the worker said whose it is. The hello says `was` and `seen`, under `mark`. Returns once
+/// the host has ended the connection.
+fn left_by_a_machine_that_is_gone(host: &Host, n: u8, now: &str, mark: u64, was: Was, seen: Seq) {
+    host.machines.slow_once(Duration::from_millis(300));
+    let knock = Ask { n: 1, mark, body: Question::Knock };
+    // It did not wait for the host's word, so it has none to give back.
+    let hello = Ask { n: 2, mark, body: Question::Hello { word: 0, session: None, seen, was: Some(was) } };
+    let mut left = left_behind(host, n, &[knock, hello]);
+    std::thread::sleep(Duration::from_millis(100));
+    host.machines.place(address(n), now, None);
+    left.set_read_timeout(Some(LONG)).unwrap();
+    left.read_to_end(&mut Vec::new()).expect("the host did not end the connection");
+}
+
+/// Would catch: a hello taken without the word of its knock, as every hello was before there
+/// were knocks. The worker, asked late, names whoever has the address by then: the hello of a
+/// fork made a branch for a machine that was only booted there, which then saw old files and
+/// wrote where nobody read; or one for a machine that was itself a fork, which was then
+/// refused for good.
+#[test]
+fn what_a_machine_that_is_gone_left_behind_makes_nothing() {
+    let host = Host::start("left-behind");
+    let parent = host.client(2);
+    parent.commit(create("x")).unwrap();
+    let other = host.client(3);
+    other.commit(create("y")).unwrap();
+    let was = |machine: &str| Was { volume: host.volume().id(), machine: machine.into(), branch: MAIN, mark: 0 };
+
+    // A fork of mch_2 in mch_4, gone before it was heard. What is booted at its address has no past.
+    left_by_a_machine_that_is_gone(&host, 4, "mch_new", 1, was("mch_2"), 1);
+    parent.commit(create("z")).unwrap();
+    let booted = host.client(4);
+    booted.commit(create("booted")).unwrap();
+    let told = attached(&booted);
+    assert_eq!((told.who.id.as_str(), told.branch, told.origin), ("mch_new", MAIN, None));
+    assert_eq!(names(&booted, ROOT_INO), ["booted", "x", "y", "z"]);
+
+    // The same, and what has its address then is a fork of mch_3: it gets its own branch, from what it had seen.
+    left_by_a_machine_that_is_gone(&host, 5, "mch_fork", 1, was("mch_2"), 1);
+    let forked = fork(&other, host.at, 5, 1);
+    forked.commit(create("fork's")).unwrap();
+    let told = attached(&forked);
+    assert_eq!((told.who.id.as_str(), told.branch, told.origin), ("mch_fork", FIRST, at(MAIN, other.seen())));
+
+    // A machine that woke, said so, and was gone: a wake raises the mark as a fork does.
+    left_by_a_machine_that_is_gone(&host, 6, "mch_woken", 1, was("mch_6"), 1);
+    let keys: Vec<_> = host.branches().into_iter().map(|branch| branch.key).collect();
+    assert_eq!(keys, [None, Some("mch_fork".to_owned())]);
+    host.recount();
+}
+
+/// Would catch: a hello taken with any word, or with the word of another connection.
+#[test]
+fn a_hello_counts_only_with_the_word_of_its_own_knock() {
+    let host = Host::start("word");
+    host.client(2).commit(create("x")).unwrap();
+    let was = || Some(Was { volume: host.volume().id(), machine: "mch_2".into(), branch: MAIN, mark: 0 });
+    let hello = |word| Question::Hello { word, session: None, seen: 1, was: was() };
+    let refused = |connection: &mut Raw, question| {
+        let said = connection.ask(1, question).unwrap().body;
+        assert!(matches!(&said, Err(Refusal::Protocol(_))), "{said:?}");
+        assert!(connection.closed());
+    };
+
+    // No knock before it; a word that is not the one given; the word another connection of the same machine was given.
+    refused(&mut Raw::open(&host, 4), hello(0));
+    let mut guessing = Raw::open(&host, 4);
+    let word = guessing.knock(1).unwrap();
+    refused(&mut guessing, hello(word ^ 1));
+    let (mut one, mut two) = (Raw::open(&host, 4), Raw::open(&host, 4));
+    let (first, second) = (one.knock(1).unwrap(), two.knock(1).unwrap());
+    assert_ne!(first, second);
+    refused(&mut one, hello(second));
+    // The right word under another mark than its knock: a copy of the memory that knocked.
+    let mut copied = Raw::open(&host, 4);
+    let word = copied.knock(1).unwrap();
+    assert_eq!(copied.ask(2, hello(word)).unwrap().body, Err(Refusal::MarkChanged));
+    assert_eq!(host.branches().len(), 1, "nothing was made");
+
+    // Its own word, and it is let in. A word is good for one hello.
+    let said = two.ask(1, hello(second)).unwrap().body;
+    assert!(matches!(&said, Ok(Reply::Hello(told)) if told.who.id == "mch_4" && told.branch == FIRST), "{said:?}");
+    refused(&mut two, hello(second));
+}
+
+/// Would catch: the worker asked who calls when the hello is read, not before the caller is
+/// given its word. The hello proves only that its caller was there when it heard the word, so
+/// only an answer of the worker from before that names it.
+#[test]
+fn the_worker_is_asked_who_calls_before_the_caller_is_given_its_word() {
+    let host = Host::start("asked-first");
+    host.client(2).commit(create("x")).unwrap();
+    // A fork of mch_2 in mch_4 hears the word, says hello, and is gone; its address is another's before the host reads on.
+    let mut gone = Raw::open(&host, 4);
+    let word = gone.knock(1).unwrap();
+    host.machines.place(address(4), "mch_new", None);
+    let was = Some(Was { volume: gone.volume, machine: "mch_2".into(), branch: MAIN, mark: 0 });
+    let said = gone.ask(1, Question::Hello { word, session: None, seen: 1, was }).unwrap().body;
+    // The branch is the fork's, which was there. What is booted at its address has none.
+    assert!(matches!(&said, Ok(Reply::Hello(told)) if told.who.id == "mch_4" && told.branch == FIRST), "{said:?}");
+    let booted = host.client(4);
+    booted.commit(create("booted")).unwrap();
+    let told = attached(&booted);
+    assert_eq!((told.who.id.as_str(), told.branch, names(&booted, ROOT_INO)), ("mch_new", MAIN, vec!["booted".to_owned(), "x".into()]));
 }
 
 #[test]

@@ -10,11 +10,12 @@ mod proxy;
 
 use common::{client, Host};
 use fools_guest::client::{Changes, Client, Done, Fault, Time};
-use fools_proto::wire::{Fill, Question, Refusal};
+use fools_proto::wire::{Answer, Fill, Question, Refusal, Reply};
 use fools_store::{BranchId, MemStore, Op, OpId, OpResult, Request, Store, ROOT_INO};
 use play::{any_op, create, errno, names, unlink, Dice, Raw, LONG};
 use proxy::Fate;
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -171,31 +172,47 @@ fn a_daemon_that_came_back_says_hello_again() {
     let daemon = client(through, 2, LONG, Arc::clone(&mark));
     daemon.create(ROOT_INO, b"x", 0o644).unwrap();
     daemon.lookup(ROOT_INO, b"x").unwrap();
-    assert_eq!(questions.load(Ordering::SeqCst), 3, "a hello and two questions");
+    assert_eq!(questions.load(Ordering::SeqCst), 4, "a knock, a hello and two questions");
     let session = daemon.session().unwrap();
 
     // A wake: the same machine carries on, on a new connection. Nothing more is said on the old one, also not by
     // a thread that sends again, in the session it has on its stack, what it sent there before.
     mark.store(1, Ordering::SeqCst);
     daemon.commit_as(session, 2, create("y"), Fill::default()).unwrap();
-    assert_eq!(questions.load(Ordering::SeqCst), 5, "a hello and the operation");
+    assert_eq!(questions.load(Ordering::SeqCst), 7, "a knock, a hello and the operation");
     // And what the woken memory begins itself, it begins in a session of its own.
     daemon.lookup(ROOT_INO, b"x").unwrap();
-    assert_eq!(questions.load(Ordering::SeqCst), 7, "a hello and a question");
+    assert_eq!(questions.load(Ordering::SeqCst), 10, "a knock, a hello and a question");
     assert_ne!(daemon.session(), Some(session));
 }
 
 /// What the daemon asks in a hook must end in the hook's time, also when the host takes the
-/// connection and then says nothing, or does not take it: init waits five seconds for all of a hook.
+/// connection and then says nothing, to the knock or to the hello, or does not take it: init
+/// waits five seconds for all of a hook.
 #[test]
 fn a_hello_in_a_hook_does_not_wait_longer_than_it_was_given() {
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let daemon = client(silent.local_addr().unwrap(), 2, LONG, Arc::default());
-    let begun = Instant::now();
-    let (greeted, tries) = daemon.greet(Duration::from_millis(300));
-    assert!(matches!(greeted, Err(Fault::GaveUp(_))), "{greeted:?}");
-    let took = begun.elapsed();
-    assert!((Duration::from_millis(300)..Duration::from_millis(900)).contains(&took), "{took:?} after {tries} tries");
+    // One that answers each knock and then says nothing.
+    let deaf = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let deaf_at = deaf.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        for stream in deaf.incoming() {
+            let mut stream = stream.unwrap();
+            // A knock is short and comes in one piece.
+            let _ = stream.read(&mut [0; 256]);
+            stream.write_all(&Answer { n: 1, seq: 0, body: Ok(Reply::Word(1)) }.encode().unwrap()).unwrap();
+            kept.push(stream);
+        }
+    });
+    for (what, at) in [("its knock", silent.local_addr().unwrap()), ("its hello", deaf_at)] {
+        let daemon = client(at, 2, LONG, Arc::default());
+        let begun = Instant::now();
+        let (greeted, tries) = daemon.greet(Duration::from_millis(300));
+        assert!(matches!(greeted, Err(Fault::GaveUp(_))), "no answer to {what}: {greeted:?}");
+        let took = begun.elapsed();
+        assert!((Duration::from_millis(300)..Duration::from_millis(900)).contains(&took), "no answer to {what}: {took:?} after {tries} tries");
+    }
 
     // A host whose queue of connections is full: the kernel lets a new one wait, longer than a try may.
     let full = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();

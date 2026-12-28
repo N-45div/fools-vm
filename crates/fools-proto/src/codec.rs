@@ -74,10 +74,14 @@ impl Ask {
         out.u64(self.n);
         out.u64(self.mark);
         match &self.body {
-            Question::Hello { session, seen, was } => {
+            Question::Knock => {
                 out.u8(0);
                 out.0.extend_from_slice(&MAGIC);
                 out.0.extend_from_slice(&VERSION.to_le_bytes());
+            }
+            Question::Hello { word, session, seen, was } => {
+                out.u8(6);
+                out.u128(*word);
                 out.option(*session, |out, session| {
                     out.u128(session);
                     Ok(())
@@ -139,7 +143,12 @@ impl Ask {
                 if version != VERSION {
                     return Err(WireError::Version(version));
                 }
+                Question::Knock
+            }
+            6 => {
+                let word = from.u128()?;
                 Question::Hello {
+                    word,
                     session: from.option(Reader::u128)?,
                     seen: from.u64()?,
                     was: from
@@ -238,6 +247,10 @@ impl Answer {
                 out.text(why)?;
             }
             Err(Refusal::Collision) => out.u8(11),
+            Ok(Reply::Word(word)) => {
+                out.u8(12);
+                out.u128(*word);
+            }
         }
         out.frame()
     }
@@ -282,6 +295,7 @@ impl Answer {
             9 => Err(Refusal::Unplaced(from.text()?)),
             10 => Err(Refusal::Protocol(from.text()?)),
             11 => Err(Refusal::Collision),
+            12 => Ok(Reply::Word(from.u128()?)),
             _ => return Err(WireError::Unknown),
         };
         from.end()?;

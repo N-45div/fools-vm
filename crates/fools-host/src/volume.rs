@@ -7,7 +7,10 @@
 //! emptied, or put in the place of another is another volume, and a memory of the
 //! old one is refused instead of being shown files whose versions only happen to
 //! have its numbers. In the log and not beside it: the name cannot be parted from
-//! the history it names. A copy of a log has its name, and so has an older copy.
+//! the history it names. A copy of a log has its name, and so has an older copy:
+//! if one is put in the log's place while machines that saw later versions still
+//! run, their memories are refused only for as long as the copy is shorter than
+//! what they saw. Whoever puts an older copy back must end those machines first.
 
 use crate::committer::{Committer, Greeting, Job, Said};
 use crate::log::log;
@@ -36,7 +39,7 @@ pub struct Volume {
 }
 
 /// Sixteen bytes nobody else has: of this process, which is no copy of another.
-fn random() -> io::Result<u128> {
+pub(crate) fn random() -> io::Result<u128> {
     let mut bytes = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(u128::from_le_bytes(bytes))
@@ -49,7 +52,9 @@ pub const NAMED: &str = "volume:";
 /// The name in a branch's key, if it is the branch that holds one.
 pub fn named(key: Option<&str>) -> Option<u128> {
     let digits = key?.strip_prefix(NAMED)?;
-    u128::from_str_radix(digits, 16).ok().filter(|_| digits.len() == 32)
+    // Nothing but the digits: `from_str_radix` alone would take a sign as well.
+    let hex = digits.len() == 32 && digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+    u128::from_str_radix(digits, 16).ok().filter(|_| hex)
 }
 
 /// The volume's name, given now if its log has none: a new log, or one from before volumes
@@ -151,7 +156,7 @@ impl Volume {
                 // Of the first page's version, which the caller has seen: not the tip.
                 return (seq, page(&*store, Version { branch, seq }, ino, Some(&name)).map_err(|error| refused(&error)));
             }
-            Question::Hello { .. } | Question::Commit { .. } => Err(Error::InvalidArgument("not a read")),
+            Question::Knock | Question::Hello { .. } | Question::Commit { .. } => Err(Error::InvalidArgument("not a read")),
         };
         (seq, reply.map_err(|error| refused(&error)))
     }

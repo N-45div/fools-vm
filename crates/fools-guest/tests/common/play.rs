@@ -4,9 +4,11 @@
 use crate::common::{address, Host};
 use fools_guest::client::{Client, Fault};
 use fools_guest::link::Link;
-use fools_proto::wire::{Answer, Attached, Fill, Question, Refusal, Reply, Was};
+use fools_proto::wire::{Answer, Ask, Attached, Fill, Question, Refusal, Reply, Was};
 use fools_store::{BranchId, Bytes, Op, Seq, ROOT_INO};
-use std::io;
+use socket2::{Domain, Socket, Type};
+use std::io::{self, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
 pub const LONG: Duration = Duration::from_secs(10);
@@ -39,16 +41,31 @@ impl Raw {
         self.link.ask(mark, question, LONG, || true)
     }
 
+    /// Knocks, and gives the word the host answers with.
+    pub fn knock(&mut self, mark: u64) -> Result<u128, Refusal> {
+        match self.ask(mark, Question::Knock).unwrap().body {
+            Ok(Reply::Word(word)) => Ok(word),
+            Ok(other) => panic!("{other:?}"),
+            Err(refusal) => Err(refusal),
+        }
+    }
+
+    /// Knocks and says hello with the word it was given.
+    pub fn say(&mut self, mark: u64, session: Option<u128>, seen: Seq, was: Option<Was>) -> Result<Reply, Refusal> {
+        let word = self.knock(mark)?;
+        self.ask(mark, Question::Hello { word, session, seen, was }).unwrap().body
+    }
+
     /// As a daemon that was never told anything but its session.
     pub fn hello(&mut self, mark: u64, session: u128) -> Result<Reply, Refusal> {
-        self.ask(mark, Question::Hello { session: Some(session), seen: 0, was: None }).unwrap().body
+        self.say(mark, Some(session), 0, None)
     }
 
     /// As one that was told under mark 0 that it is `machine` on `branch`, has `seen` that much of it,
     /// and says so under mark 1.
     pub fn hello_as(&mut self, session: u128, machine: &str, branch: BranchId, seen: Seq) -> Result<Attached, Refusal> {
         let was = Some(Was { volume: self.volume, machine: machine.into(), branch, mark: 0 });
-        match self.ask(1, Question::Hello { session: Some(session), seen, was }).unwrap().body {
+        match self.say(1, Some(session), seen, was) {
             Ok(Reply::Hello(attached)) => Ok(attached),
             Ok(other) => panic!("{other:?}"),
             Err(refusal) => Err(refusal),
@@ -63,6 +80,20 @@ impl Raw {
     pub fn closed(&mut self) -> bool {
         self.ask(0, Question::Getattr { ino: ROOT_INO }).is_err()
     }
+}
+
+/// What a machine leaves behind that sends its questions without waiting for an answer and is
+/// then gone: all of `asks` are on their way to the host, from machine `n`'s address, and
+/// nobody reads what comes back. The connection stays until the stream is dropped.
+pub fn left_behind(host: &Host, n: u8, asks: &[Ask]) -> TcpStream {
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    socket.bind(&SocketAddr::new(address(n), 0).into()).unwrap();
+    socket.connect(&host.at.into()).unwrap();
+    let mut stream = TcpStream::from(socket);
+    for ask in asks {
+        stream.write_all(&ask.encode().unwrap()).unwrap();
+    }
+    stream
 }
 
 pub fn create(name: &str) -> Op {
