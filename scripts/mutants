@@ -326,6 +326,11 @@ mutant word-of-eight-random-bytes volume.rs \
     'read_exact(&mut bytes)?;' \
     'read_exact(&mut bytes[..8])?;'
 
+# 64 random bits said twice: every bit of the word changes, and one half tells the other.
+mutant word-of-one-half-twice server.rs \
+    'let word = random()?;' \
+    'let word = u128::from(random()? as u64) * ((1 << 64) + 1);'
+
 mutant word-compared-by-its-low-half server.rs \
     'if given != word {' \
     'if given as u64 != word as u64 {'
@@ -344,6 +349,87 @@ mutant unreadable-hello-refused-under-the-knocks-number server.rs \
 mutant no-hello-second-refused-as-unplaced server.rs \
     'Refusal::Protocol("the second question is not a hello".into())' \
     'Refusal::Unplaced("the second question is not a hello".into())'
+
+# The hole the knock closed, both halves at once: the word is given at once, any word is taken,
+# and the worker is asked when the hello is read. A hello a fork left behind as it was removed
+# then makes a branch for whatever has its address by then.
+mutant worker-asked-at-the-hello-and-any-word-taken server.rs \
+    '    // First the worker, then the word: see the top of this file.
+    let who = match timeout(WHO, worker.who_is(peer.ip())).await {
+        Ok(Ok(who)) => who,
+        Ok(Err(why)) => return refuse(&mut stream, knock.n, Refusal::Unplaced(why.chars().take(MAX_TEXT / 4).collect())).await,
+        Err(_) => return refuse(&mut stream, knock.n, Refusal::Unplaced("the worker does not answer".into())).await,
+    };
+    let word = random()?;
+    send(&mut stream, Answer { n: knock.n, seq: 0, body: Ok(Reply::Word(word)) }).await?;
+    let hello = match next(&mut stream, PROMPT).await? {
+        // Also what a machine that was removed leaves: the word went to nobody.
+        None => return Ok(format!("closed after its knock; its address is {}'\''s", who.id)),
+        Some(Ok(ask)) => ask,
+        Some(Err(why)) => return refuse(&mut stream, 0, Refusal::Protocol(why)).await,
+    };
+    let Question::Hello { word: given, session, seen, was } = hello.body else {
+        return refuse(&mut stream, hello.n, Refusal::Protocol("the second question is not a hello".into())).await;
+    };
+    if given != word {
+        return refuse(&mut stream, hello.n, Refusal::Protocol("the hello does not give back the word its knock was answered with".into())).await;
+    }' \
+    '    let word = random()?;
+    send(&mut stream, Answer { n: knock.n, seq: 0, body: Ok(Reply::Word(word)) }).await?;
+    let hello = match next(&mut stream, PROMPT).await? {
+        None => return Ok("closed after its knock".into()),
+        Some(Ok(ask)) => ask,
+        Some(Err(why)) => return refuse(&mut stream, 0, Refusal::Protocol(why)).await,
+    };
+    let Question::Hello { word: given, session, seen, was } = hello.body else {
+        return refuse(&mut stream, hello.n, Refusal::Protocol("the second question is not a hello".into())).await;
+    };
+    let _ = (given, word);
+    let who = match timeout(WHO, worker.who_is(peer.ip())).await {
+        Ok(Ok(who)) => who,
+        Ok(Err(why)) => return refuse(&mut stream, hello.n, Refusal::Unplaced(why.chars().take(MAX_TEXT / 4).collect())).await,
+        Err(_) => return refuse(&mut stream, hello.n, Refusal::Unplaced("the worker does not answer".into())).await,
+    };'
+
+# The worker is asked again once the word is out, and that answer taken.
+mutant worker-asked-again-once-the-word-is-out server.rs \
+    '    send(&mut stream, Answer { n: knock.n, seq: 0, body: Ok(Reply::Word(word)) }).await?;' \
+    '    send(&mut stream, Answer { n: knock.n, seq: 0, body: Ok(Reply::Word(word)) }).await?;
+    let who = match timeout(WHO, worker.who_is(peer.ip())).await {
+        Ok(Ok(later)) => later,
+        _ => who,
+    };'
+
+# A word that a hello gave back stays good, also on another connection.
+mutant spent-word-taken-on-another-connection server.rs \
+    '    if given != word {' \
+    '    static SPENT: std::sync::Mutex<Vec<u128>> = std::sync::Mutex::new(Vec::new());
+    SPENT.lock().unwrap().push(word);
+    if !SPENT.lock().unwrap().contains(&given) {'
+
+# A second knock is answered with the word again.
+mutant second-knock-answered-with-its-word server.rs \
+    '    let Question::Hello { word: given, session, seen, was } = hello.body else {' \
+    '    let hello = if hello.body == Question::Knock {
+        send(&mut stream, Answer { n: hello.n, seq: 0, body: Ok(Reply::Word(word)) }).await?;
+        match next(&mut stream, PROMPT).await? {
+            Some(Ok(ask)) => ask,
+            _ => return Ok("closed after a second knock".into()),
+        }
+    } else {
+        hello
+    };
+    let Question::Hello { word: given, session, seen, was } = hello.body else {'
+
+# A caller that knocked, or did not even knock, is waited for as long as one that said hello may
+# be silent: an hour. A machine that is removed leaves such connections.
+mutant hello-waited-for-an-hour server.rs \
+    'let hello = match next(&mut stream, PROMPT).await? {' \
+    'let hello = match next(&mut stream, IDLE).await? {'
+
+mutant knock-waited-for-an-hour server.rs \
+    'let knock = match next(&mut stream, PROMPT).await? {' \
+    'let knock = match next(&mut stream, IDLE).await? {'
 
 # ---- the service: the recount of a log (`fools-host check`) ----
 # A checker that cannot find a fault proves nothing by finding none.
@@ -404,6 +490,26 @@ mutant recount-does-not-tell-two-tips check.rs \
 mutant recount-reads-up-to-the-tip-in-the-list check.rs \
     'tip.min(info.tip)' \
     'info.tip'
+
+# A branch the store reads, and will not tell the tip of, is passed, and read as far as the list says.
+mutant recount-passes-a-tip-the-store-will-not-tell check.rs \
+    'if let Some(error) = &untold {' \
+    'if let Some(error) = untold.as_ref().filter(|_| false) {'
+
+# A parent's side is read up to the tip the store tells when asked, also where its list tells a lesser.
+mutant recount-reads-a-parents-side-up-to-the-tip-the-store-tells check.rs \
+    'let tip = asked.min(told);' \
+    'let tip = asked;'
+
+# A parent that is not in the list of branches is taken for one, with nothing but that tip to end its side.
+mutant recount-takes-a-parent-that-is-not-in-the-list check.rs \
+    'listed.get(&from.branch)) {' \
+    'listed.get(&from.branch).or(Some(&u64::MAX))) {'
+
+# A page of a parent's side that does not go on from the last one is asked for again, for ever.
+mutant recount-asks-again-for-a-parents-page-that-does-not-go-on check.rs \
+    'if last.seq <= after {' \
+    'if false {'
 
 # A store that tells no branch at all is sound.
 mutant recount-says-sound-of-no-branch check.rs \
@@ -616,6 +722,18 @@ mutant copy-takes-the-answer-to-a-hello client.rs \
     'hello, left(ANSWER), go_on)?;' \
     'hello, left(ANSWER), || true)?;'
 
+# A hello worded anew after a look at the page, in what it says its memory was told: a copy made between the
+# word and the hello says its parent's word with no `was`, and the host puts the parent, a fork, on the main branch.
+mutant hello-says-no-was-once-the-page-has-changed client.rs \
+    'let was = locked(&self.own).was.clone();' \
+    'let was = if (self.sequence)() == sequence { locked(&self.own).was.clone() } else { None };'
+
+# The same in what it says its memory has seen: the parent's branch is cut at the volume's beginning.
+mutant hello-says-nothing-seen-once-the-page-has-changed client.rs \
+    'let hello = Question::Hello { word, session, seen: self.seen(), was };' \
+    'let seen = if (self.sequence)() == sequence { self.seen() } else { 0 };
+        let hello = Question::Hello { word, session, seen, was };'
+
 # What a hello was answered kept under the sequence of the moment it is kept, not the one it was said under.
 mutant hello-kept-under-the-sequence-of-the-moment client.rs \
     'self.lost.store(false, Ordering::Relaxed);
@@ -742,6 +860,17 @@ mutant refusal-not-kept-as-status client.rs \
 mutant copy-waits-for-the-parents-word client.rs \
     'Question::Knock, left(ANSWER), go_on)?' \
     'Question::Knock, left(ANSWER), || true)?'
+
+# A knock answered with something else than a word is taken for the host's last word.
+mutant knock-answered-with-no-word-given-up client.rs \
+    'Ok(_) => return Err(Miss::Again("a knock was answered with something else".into())),' \
+    'Ok(_) => return Err(Miss::Never(Refusal::Protocol("a knock was answered with something else".into()))),'
+
+# A wait looks at the page ten times as seldom: a copy stays on its parent's connection, and a
+# hello in a hook overruns its time, by up to that much.
+mutant look-every-200-ms link.rs \
+    'const LOOK: Duration = Duration::from_millis(20);' \
+    'const LOOK: Duration = Duration::from_millis(200);'
 
 # ---- the service: the messages ----
 
