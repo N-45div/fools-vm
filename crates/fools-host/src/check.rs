@@ -26,8 +26,14 @@
 //! How far it reads is what the store itself tells. A history is read up to the
 //! lesser of its two tips, and one page beyond at most. A branch whose tip the store
 //! will not tell is not read past its first page: nothing says where it ends. A
-//! parent's side is read up to the parent's lesser tip, and no further once a page
-//! does not go on from the one before.
+//! parent's side is read up to the parent's lesser tip, the least the list tells of
+//! it where it tells it more than once, and one page beyond at most; a page of it
+//! whose records are not the next versions, each in its place, is told and ends the
+//! reading, and a record above that tip is not taken. A parent the list does not
+//! have is told, held to its fork up to the cut, and its side is not read. A store
+//! that tells the largest number as both tips of a branch, and gives records in
+//! order without end, is read as far as it gives: by its own word that is its
+//! history.
 //!
 //! Beyond the store it checks one promise of the service: in the whole volume, one
 //! operation id is one operation. The host hands out a session for one run of one
@@ -349,8 +355,11 @@ pub fn check(store: &impl Store) -> Result<Report> {
     let mut keys: HashMap<&str, BranchId> = HashMap::new();
     // Every operation id in the own part of a branch read so far, where it was first seen.
     let mut ids: HashMap<OpId, First> = HashMap::new();
-    // The tip the list tells of each branch.
-    let listed: HashMap<BranchId, Seq> = branches.iter().map(|info| (info.id, info.tip)).collect();
+    // The tip the list tells of each branch: the least, where it tells one more than once.
+    let mut listed: HashMap<BranchId, Seq> = HashMap::new();
+    for info in &branches {
+        listed.entry(info.id).and_modify(|tip| *tip = (*tip).min(info.tip)).or_insert(info.tip);
+    }
     for (at, info) in branches.iter().enumerate() {
         let mut faults = Faults { of: called(info), told: 0, all: &mut report.faults, untold: &mut report.untold };
         if info.id.0 != at as u64 {
@@ -473,7 +482,9 @@ fn branch(
 ) -> (String, Counted) {
     // The cut, and the parent's tip if the parent is a branch made before this one. The tip is
     // the lesser of the two the store tells, as the parent's own history is read up to that:
-    // which two differ is told of the parent itself.
+    // which two differ is told of the parent itself. A parent the list does not have has no
+    // lesser tip. Its fork is held to it up to the cut all the same, which reads no further than
+    // the fork's own pages, and its side is not read: for that its tip is taken to be the cut.
     let (cut, parent) = match info.parent {
         None => (0, None),
         Some(from) if from.branch >= info.id => {
@@ -482,12 +493,11 @@ fn branch(
         }
         Some(from) => match (faults.read(store.tip(from.branch), || format!("its parent, branch {}", from.branch.0)), listed.get(&from.branch)) {
             (None, _) => (from.seq, None),
-            (Some(_), None) => {
-                faults.add(format!("its parent, branch {}, is not in the list of branches", from.branch.0));
-                (from.seq, None)
-            }
-            (Some(asked), Some(&told)) => {
-                let tip = asked.min(told);
+            (Some(asked), told) => {
+                if told.is_none() {
+                    faults.add(format!("its parent, branch {}, is not in the list of branches", from.branch.0));
+                }
+                let tip = told.map_or(asked.min(from.seq), |&told| asked.min(told));
                 if from.seq > tip {
                     faults.add(format!("it was cut at version {}, and its parent's tip is {tip}", from.seq));
                 }
@@ -603,13 +613,18 @@ fn branch(
         while after < tip {
             let Some(page) = faults.read(store.tail(from, after, PAGE), || format!("its parent, branch {}", from.0)) else { break };
             let Some(last) = page.last() else { break };
-            // A page that does not go on from the last one would be asked for again and again.
-            if last.seq <= after {
-                faults.add(format!("its parent, branch {}, asked for what comes after version {after}, ends a page at version {}", from.0, last.seq));
+            // Every record of a page is the next version. A page that is not what was asked for is
+            // not taken, and no other is asked for: it might come again and again, or go on by one
+            // record at a time.
+            if let Some((record, nth)) = page.iter().zip(1u64..).find(|(record, nth)| record.seq.checked_sub(after) != Some(*nth)) {
+                let (parent, version) = (from.0, record.seq);
+                faults
+                    .add(format!("its parent, branch {parent}, asked for what comes after version {after}, gives version {version} as record {nth}"));
                 break;
             }
-            after = last.seq.max(after + 1);
-            for record in &page {
+            after = last.seq;
+            // What a page has above the parent's tip is not the parent's.
+            for record in page.iter().take_while(|record| record.seq <= tip) {
                 if let Some(mine) = own.get_mut(&record.id) {
                     mine.both = true;
                 }

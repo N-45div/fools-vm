@@ -142,9 +142,11 @@ fn a_parent_whose_tip_the_store_tells_as_the_largest_number_is_not_read_for_ever
     assert!(made <= 2 * PAGE, "the recount read {made} records past the main branch's tip, and then: {:?}", report.faults);
 }
 
-/// Would catch: the same, with a store whose `tail` gives the first records again whatever it is
-/// asked for: the parent's side is then read one version further each time, up to the largest
-/// number there is.
+/// The store an attack found, with both mistakes of the recount as it was then: a parent's side
+/// read up to the tip the store tells when asked, and a page that does not go on asked for again.
+/// Its `tail` gives the first records again whatever it is asked for, and the side was read one
+/// version further each time, up to the largest number there is. Would catch: the two together.
+/// Either alone ends here, and has a test of its own beside this one.
 #[test]
 fn a_parent_whose_tip_is_the_largest_number_and_whose_pages_come_again_is_read_to_an_end() {
     let tips = |store: &MemStore, branch: BranchId| if branch == MAIN { Ok(u64::MAX) } else { store.tip(branch) };
@@ -171,7 +173,7 @@ fn a_parents_page_that_does_not_go_on_ends_the_reading_of_its_side() {
         store.tail(branch, after, limit)
     };
     let report = recounted(Told { store: small(), tips, records, list: |branches: &mut Vec<BranchInfo>| branches[0].tip = u64::MAX });
-    let fault = "branch 1 \"mch_fork\": its parent, branch 0, asked for what comes after version 4, ends a page at version 4";
+    let fault = "branch 1 \"mch_fork\": its parent, branch 0, asked for what comes after version 4, gives version 1 as record 1";
     assert!(report.faults.iter().any(|told| told == fault), "{:?}", report.faults);
 }
 
@@ -239,4 +241,137 @@ fn the_third_of_three_forks_is_told_though_it_fits_the_first_alone() {
     let report = check(&store).unwrap();
     assert_eq!(report.faults.len(), 1, "{:?}", report.faults);
     assert!(report.faults[0].starts_with(&format!("branch {} \"mch_three\": operation 1 of session", three.0 .0)), "{:?}", report.faults);
+}
+
+// ---- What an attack on the first form of this found ----
+
+/// Would catch: the reading of a parent's side that takes a page for going on where only its last
+/// record goes on. Both of the main branch's tips are the largest number there is, and past version
+/// 4 the store gives the first records again and then the next version, whatever it is asked for.
+/// The main branch's own reading ends at the first such page, at a fault; its side, read for the
+/// fork, goes on one version a page, up to the largest number there is. After 100 times 4096 such
+/// pages the store gives up, so that the test ends.
+#[test]
+fn a_parents_page_that_goes_on_by_its_last_record_alone_ends_the_reading_of_its_side() {
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+    let tips = |store: &MemStore, branch: BranchId| if branch == MAIN { Ok(u64::MAX) } else { store.tip(branch) };
+    let records = |store: &MemStore, branch: BranchId, after: Seq, limit: usize| {
+        if branch != MAIN || after < 4 {
+            return store.tail(branch, after, limit);
+        }
+        if ASKED.fetch_add(1, Ordering::SeqCst) >= 100 * PAGE {
+            return Err(Error::InvalidArgument("asked enough"));
+        }
+        let mut page = store.tail(branch, 0, limit)?;
+        page.push(Record { seq: after + 1, id: OpId { session: 99, counter: after + 1 }, time_ns: 0, op: Op::Noop, result: OpResult::Done });
+        Ok(page)
+    };
+    let report = recounted(Told { store: small(), tips, records, list: |branches: &mut Vec<BranchInfo>| branches[0].tip = u64::MAX });
+    // Once for the main branch's own reading, and once for its side.
+    let asked = ASKED.load(Ordering::SeqCst);
+    assert!(asked <= 2, "the recount asked {asked} times for the main branch's history past version 4, and then: {:?}", report.faults);
+}
+
+/// Would catch: a parent's side read up to the tip of the parent's last entry in the list of
+/// branches, not the lesser of its tips. The list tells the main branch twice: as it is, with its
+/// tip 4, and again at its end with the largest number there is, which the store tells when asked
+/// too. From its start the store gives the main branch's history without version 3, so that the
+/// readings of both its entries end at that gap; past version 4 it makes records up, in order.
+#[test]
+fn a_parent_told_twice_in_the_list_is_read_no_further_than_its_lesser_tip() {
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let tips = |store: &MemStore, branch: BranchId| if branch == MAIN { Ok(u64::MAX) } else { store.tip(branch) };
+    let made_up = endless(&MADE);
+    let records = move |store: &MemStore, branch: BranchId, after: Seq, limit: usize| {
+        let mut page = made_up(store, branch, after, limit)?;
+        if branch == MAIN && after == 0 {
+            page.retain(|record| record.seq != 3);
+        }
+        Ok(page)
+    };
+    let list = |branches: &mut Vec<BranchInfo>| {
+        let again = BranchInfo { tip: u64::MAX, ..branches[0].clone() };
+        branches.push(again);
+    };
+    let report = recounted(Told { store: small(), tips, records, list });
+    let made = MADE.load(Ordering::SeqCst);
+    assert!(made <= PAGE, "the recount read {made} records past the main branch's tip 4, and then: {:?}", report.faults);
+}
+
+/// Would catch: a fork whose parent the store reads, and that the list of branches has under
+/// another number, not compared with its parent up to its cut. The fork's version 2, which it has
+/// from the main branch, is told as another operation; before the parent's place in the list was
+/// checked, that was told.
+#[test]
+fn a_fork_whose_parent_is_not_in_the_list_is_still_compared_with_it() {
+    let tips = |store: &MemStore, branch: BranchId| store.tip(branch);
+    let records = |store: &MemStore, branch: BranchId, after: Seq, limit: usize| {
+        let mut page = store.tail(branch, after, limit)?;
+        for record in page.iter_mut().filter(|record| branch == BranchId(1) && record.seq == 2) {
+            record.op = create("another");
+        }
+        Ok(page)
+    };
+    let report = recounted(Told { store: small(), tips, records, list: |branches: &mut Vec<BranchInfo>| branches[0].id = BranchId(9) });
+    let fault = "branch 1 \"mch_fork\": version 2 is not its parent's, though it was cut at 2";
+    assert!(report.faults.iter().any(|told| told == fault), "{:?}", report.faults);
+}
+
+/// Would catch: a record that the store gives on a parent's side at a version above the parent's
+/// tip, taken for the parent's. Asked for what comes after the cut, 2, the store gives the main
+/// branch's versions 3 and 4 and then a version 5, under the id of the fork's first record of its
+/// own; read from its start, the main branch ends at its tip, 4. The recount counted that record as
+/// on both sides of the cut, and said sound.
+#[test]
+fn a_record_above_its_parents_tip_on_the_parents_side_is_not_counted() {
+    let tips = |store: &MemStore, branch: BranchId| store.tip(branch);
+    let records = |store: &MemStore, branch: BranchId, after: Seq, limit: usize| {
+        let mut page = store.tail(branch, after, limit)?;
+        if branch == MAIN && after == 2 && limit as u64 == PAGE {
+            page.push(Record { seq: 5, id: OpId { session: 9, counter: 1 }, time_ns: 0, op: create("f1"), result: OpResult::Done });
+        }
+        Ok(page)
+    };
+    let report = recounted(Told { store: small(), tips, records, list: |_: &mut Vec<BranchInfo>| {} });
+    assert_eq!(report.forks[0].both, 0, "a version 5 of the main branch, whose tip is 4, was taken: {report:?}");
+}
+
+/// Would catch: a fork whose parent the list of branches does not have, not held to the tip the
+/// store tells of that parent. The list tells the fork as cut at version 9 of the main branch, which
+/// has four, and has the main branch under another number.
+#[test]
+fn a_fork_cut_above_the_tip_of_a_parent_that_is_not_in_the_list_is_told() {
+    let tips = |store: &MemStore, branch: BranchId| store.tip(branch);
+    let records = |store: &MemStore, branch: BranchId, after: Seq, limit: usize| store.tail(branch, after, limit);
+    let list = |branches: &mut Vec<BranchInfo>| {
+        branches[0].id = BranchId(9);
+        branches[1].parent = Some(Version { branch: MAIN, seq: 9 });
+    };
+    let report = recounted(Told { store: small(), tips, records, list });
+    let fault = "branch 1 \"mch_fork\": it was cut at version 9, and its parent's tip is 4";
+    assert!(report.faults.iter().any(|told| told == fault), "{:?}", report.faults);
+}
+
+/// Would catch: a page of a parent's side held to its place with numbers that run over. The fork is
+/// told as cut one below the largest number there is, and both of the main branch's tips are that
+/// number. Asked for what comes after the cut, the store gives the one version that is left and
+/// then a version 7, whose place would be one past the largest number.
+#[test]
+fn a_page_that_goes_on_past_the_largest_number_on_a_parents_side_is_told() {
+    let tips = |store: &MemStore, branch: BranchId| if branch == MAIN { Ok(u64::MAX) } else { store.tip(branch) };
+    let records = |store: &MemStore, branch: BranchId, after: Seq, limit: usize| {
+        if branch == MAIN && after == u64::MAX - 1 {
+            let record = |seq| Record { seq, id: OpId { session: 99, counter: seq }, time_ns: 0, op: Op::Noop, result: OpResult::Done };
+            return Ok(vec![record(u64::MAX), record(7)]);
+        }
+        store.tail(branch, after, limit)
+    };
+    let list = |branches: &mut Vec<BranchInfo>| {
+        branches[0].tip = u64::MAX;
+        branches[1].parent = Some(Version { branch: MAIN, seq: u64::MAX - 1 });
+    };
+    let report = recounted(Told { store: small(), tips, records, list });
+    let fault =
+        format!("branch 1 \"mch_fork\": its parent, branch 0, asked for what comes after version {}, gives version 7 as record 2", u64::MAX - 1);
+    assert!(report.faults.contains(&fault), "{:?}", report.faults);
 }
