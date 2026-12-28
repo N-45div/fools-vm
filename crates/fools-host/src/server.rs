@@ -61,7 +61,7 @@ async fn speak(mut stream: TcpStream, peer: SocketAddr, conn: u64, worker: &Work
         Some(Ok(ask)) => ask,
         Some(Err(why)) => return refuse(&mut stream, 0, Refusal::Protocol(why)).await,
     };
-    let Question::Hello { session, seen } = hello.body else {
+    let Question::Hello { session, seen, was } = hello.body else {
         return refuse(&mut stream, hello.n, Refusal::Protocol("the first question is not a hello".into())).await;
     };
     let who = match timeout(WHO, worker.who_is(peer.ip())).await {
@@ -70,7 +70,7 @@ async fn speak(mut stream: TcpStream, peer: SocketAddr, conn: u64, worker: &Work
         Err(_) => return refuse(&mut stream, hello.n, Refusal::Unplaced("the worker does not answer".into())).await,
     };
     let caller = Caller { conn, session };
-    let (tip, said) = volume.hello(caller, who).await;
+    let (tip, said) = volume.hello(caller, who, seen, was).await;
     let branch = match said {
         Ok(Reply::Hello(attached)) => {
             let (who, branch) = (&attached.who, attached.branch);
@@ -82,9 +82,6 @@ async fn speak(mut stream: TcpStream, peer: SocketAddr, conn: u64, worker: &Work
                 hello.mark,
                 branch.0
             );
-            if seen > tip {
-                log!("conn {conn} {peer} has SEEN version {seen}, which this volume does not have: its log was lost or replaced");
-            }
             send(&mut stream, Answer { n: hello.n, seq: tip, body: Ok(Reply::Hello(attached)) }).await?;
             branch
         }

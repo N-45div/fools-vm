@@ -5,7 +5,6 @@ use crate::clock;
 use crate::comeback::Page;
 use crate::config::Config;
 use crate::events::Events;
-use fools_proto::wire::Refusal;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -98,19 +97,18 @@ fn volume(client: &Client) -> Value {
         Some(Err(refusal)) => (None, Some(refusal)),
         None => (None, None),
     };
-    // A fork is refused, but told who it is.
-    let who = match (&attached, &refused) {
-        (Some(attached), _) => Some(&attached.who),
-        (None, Some(Refusal::OtherMachine(who))) => Some(who),
-        _ => None,
-    };
+    let who = attached.as_ref().map(|attached| &attached.who);
+    let origin = attached.as_ref().and_then(|attached| attached.origin);
     json!({
         "session": format!("{:032x}", client.session()),
         "seen": client.seen(),
+        "collisions": client.collisions(),
         "machine": who.map(|who| &who.id),
         "name": who.map(|who| &who.name),
         "from": who.and_then(|who| who.from.as_ref()),
         "branch": attached.as_ref().map(|attached| attached.branch.0),
+        // Where a fork's branch was cut; null on the main branch.
+        "origin": origin.map(|origin| json!({ "branch": origin.branch.0, "version": origin.seq })),
         "refused": refused.as_ref().map(|refusal| format!("{refusal:?}")),
     })
 }

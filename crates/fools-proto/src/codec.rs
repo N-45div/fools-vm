@@ -6,8 +6,8 @@
 //! against the bytes that are there before anything is taken, a payload must be
 //! used up to its last byte, and whatever is wrong is a [`WireError`].
 
-use crate::wire::{Answer, Ask, Attached, Fill, Question, Refusal, Reply, Who, MAX_DATA, MAX_FRAME, MAX_TEXT, VERSION};
-use fools_store::{Attr, BranchId, Bytes, DirEntry, FileKind, Op, OpResult, MAX_NAME};
+use crate::wire::{Answer, Ask, Attached, Fill, Question, Refusal, Reply, Was, Who, MAX_DATA, MAX_FRAME, MAX_TEXT, VERSION};
+use fools_store::{Attr, BranchId, Bytes, DirEntry, FileKind, Op, OpResult, Version, MAX_NAME};
 use std::fmt;
 
 /// First in every hello, so that a stranger on the port is told apart.
@@ -74,12 +74,17 @@ impl Ask {
         out.u64(self.n);
         out.u64(self.mark);
         match &self.body {
-            Question::Hello { session, seen } => {
+            Question::Hello { session, seen, was } => {
                 out.u8(0);
                 out.0.extend_from_slice(&MAGIC);
                 out.0.extend_from_slice(&VERSION.to_le_bytes());
                 out.0.extend_from_slice(&session.to_le_bytes());
                 out.u64(*seen);
+                out.option(was.as_ref(), |out, was| {
+                    out.text(&was.machine)?;
+                    out.u64(was.branch.0);
+                    Ok(())
+                })?;
             }
             Question::Lookup { parent, name } => {
                 out.u8(1);
@@ -129,7 +134,11 @@ impl Ask {
                 if version != VERSION {
                     return Err(WireError::Version(version));
                 }
-                Question::Hello { session: u128::from_le_bytes(from.array()?), seen: from.u64()? }
+                Question::Hello {
+                    session: u128::from_le_bytes(from.array()?),
+                    seen: from.u64()?,
+                    was: from.option(|from| Ok(Was { machine: from.text()?, branch: BranchId(from.u64()?) }))?,
+                }
             }
             1 => Question::Lookup { parent: from.u64()?, name: from.name()? },
             2 => Question::Getattr { ino: from.u64()? },
@@ -154,10 +163,15 @@ impl Answer {
         out.u64(self.n);
         out.u64(self.seq);
         match &self.body {
-            Ok(Reply::Hello(Attached { who, branch })) => {
+            Ok(Reply::Hello(Attached { who, branch, origin })) => {
                 out.u8(0);
                 out.who(who)?;
                 out.u64(branch.0);
+                out.option(origin.as_ref(), |out, origin| {
+                    out.u64(origin.branch.0);
+                    out.u64(origin.seq);
+                    Ok(())
+                })?;
             }
             Ok(Reply::Attr(attr)) => {
                 out.u8(1);
@@ -203,9 +217,9 @@ impl Answer {
             }
             Err(Refusal::Fenced) => out.u8(6),
             Err(Refusal::MarkChanged) => out.u8(7),
-            Err(Refusal::OtherMachine(who)) => {
+            Err(Refusal::Stranded(why)) => {
                 out.u8(8);
-                out.who(who)?;
+                out.text(why)?;
             }
             Err(Refusal::Unplaced(why)) => {
                 out.u8(9);
@@ -215,6 +229,7 @@ impl Answer {
                 out.u8(10);
                 out.text(why)?;
             }
+            Err(Refusal::Collision) => out.u8(11),
         }
         out.frame()
     }
@@ -224,7 +239,11 @@ impl Answer {
         let mut from = Reader(payload);
         let (n, seq) = (from.u64()?, from.u64()?);
         let body = match from.u8()? {
-            0 => Ok(Reply::Hello(Attached { who: from.who()?, branch: BranchId(from.u64()?) })),
+            0 => Ok(Reply::Hello(Attached {
+                who: from.who()?,
+                branch: BranchId(from.u64()?),
+                origin: from.option(|from| Ok(Version { branch: BranchId(from.u64()?), seq: from.u64()? }))?,
+            })),
             1 => Ok(Reply::Attr(from.attr()?)),
             2 => {
                 let more = from.bool()?;
@@ -249,9 +268,10 @@ impl Answer {
             5 => Err(Refusal::Volume { errno: i32::from_le_bytes(from.array()?), why: from.text()? }),
             6 => Err(Refusal::Fenced),
             7 => Err(Refusal::MarkChanged),
-            8 => Err(Refusal::OtherMachine(from.who()?)),
+            8 => Err(Refusal::Stranded(from.text()?)),
             9 => Err(Refusal::Unplaced(from.text()?)),
             10 => Err(Refusal::Protocol(from.text()?)),
+            11 => Err(Refusal::Collision),
             _ => return Err(WireError::Unknown),
         };
         from.end()?;

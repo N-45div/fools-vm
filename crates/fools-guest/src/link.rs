@@ -37,7 +37,8 @@ impl Link {
     }
 
     /// Asks and waits `within` for the answer. `go_on` is asked about every 20 ms
-    /// of waiting; `false` gives up at once. After an error the link is of no more use.
+    /// of waiting and once the answer is there; `false` gives up at once. After an
+    /// error the link is of no more use.
     pub fn ask(&mut self, mark: u64, body: Question, within: Duration, go_on: impl Fn() -> bool) -> io::Result<Answer> {
         self.asked += 1;
         let wait = Wait { until: Instant::now() + within, go_on };
@@ -52,6 +53,11 @@ impl Link {
         prefix.copy_from_slice(&self.ahead[..PREFIX]);
         let end = PREFIX + length(prefix)?;
         self.read_to(end, &wait)?;
+        // An answer that lay here already when the machine was captured is read without
+        // a wait. It was given to the memory this one is a copy of, not to this one.
+        if !(wait.go_on)() {
+            return Err(came_back());
+        }
         let rest = self.ahead.split_off(end);
         let payload = Bytes::from(std::mem::replace(&mut self.ahead, rest)).slice(PREFIX..);
         let answer = Answer::decode(payload)?;
@@ -74,6 +80,10 @@ impl Link {
     }
 }
 
+fn came_back() -> io::Error {
+    io::Error::new(ErrorKind::ConnectionAborted, "given up: the machine came back from a point")
+}
+
 struct Wait<F> {
     until: Instant,
     go_on: F,
@@ -89,7 +99,7 @@ impl<F: Fn() -> bool> Wait<F> {
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                     if !(self.go_on)() {
-                        return Err(io::Error::new(ErrorKind::ConnectionAborted, "given up: the machine came back from a point"));
+                        return Err(came_back());
                     }
                     if Instant::now() >= self.until {
                         return Err(io::Error::new(ErrorKind::TimedOut, "no answer in time"));
@@ -148,6 +158,13 @@ mod tests {
         let error = |answer| open(vec![answer]).ask(0, question(), LONG, || true).unwrap_err();
         assert!(error(answer(5, Vec::new())).to_string().contains("not to 1"));
         assert_eq!(error(vec![0xff; 8]).kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn an_answer_that_was_there_before_the_machine_came_back_is_not_taken() {
+        let mut link = open(vec![answer(1, b"the parent's".to_vec())]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(link.ask(0, question(), LONG, || false).unwrap_err().kind(), ErrorKind::ConnectionAborted);
     }
 
     #[test]

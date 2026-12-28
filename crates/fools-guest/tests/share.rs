@@ -3,68 +3,21 @@
 //! connections, of the host, or of messages that arrive late.
 
 mod common;
+#[path = "common/play.rs"]
+mod play;
 #[path = "common/proxy.rs"]
 mod proxy;
 
-use common::{address, client, Host};
+use common::{client, Host};
 use fools_guest::client::{Changes, Client, Done, Fault, Time};
-use fools_guest::link::Link;
-use fools_proto::wire::{Answer, Fill, Question, Refusal, Reply, Who};
-use fools_store::{BranchId, Bytes, MemStore, Op, OpId, OpResult, Request, Store, ROOT_INO};
+use fools_proto::wire::{Question, Refusal};
+use fools_store::{BranchId, MemStore, Op, OpId, OpResult, Request, Store, ROOT_INO};
+use play::{any_op, create, errno, names, unlink, Dice, Raw, LONG};
 use proxy::Fate;
 use std::collections::HashMap;
-use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-const LONG: Duration = Duration::from_secs(10);
-
-/// The errno a call failed with.
-fn errno<T: std::fmt::Debug>(result: Result<T, Fault>) -> i32 {
-    match result.unwrap_err() {
-        Fault::Volume { errno, .. } => errno,
-        other => panic!("not the volume's word: {other:?}"),
-    }
-}
-
-fn names(client: &Client, dir: u64) -> Vec<String> {
-    client.readdir(dir).unwrap().iter().map(|entry| String::from_utf8_lossy(&entry.name).into_owned()).collect()
-}
-
-/// A connection the test itself speaks on, question by question.
-struct Raw(Link);
-
-impl Raw {
-    fn open(host: &Host, n: u8) -> Self {
-        Self(Link::open(host.at, Some(address(n)), LONG).unwrap())
-    }
-
-    fn ask(&mut self, mark: u64, question: Question) -> io::Result<Answer> {
-        self.0.ask(mark, question, LONG, || true)
-    }
-
-    fn hello(&mut self, mark: u64, session: u128) -> Result<Reply, Refusal> {
-        self.ask(mark, Question::Hello { session, seen: 0 }).unwrap().body
-    }
-
-    fn commit(&mut self, mark: u64, counter: u64, op: Op) -> Result<Reply, Refusal> {
-        self.ask(mark, Question::Commit { counter, op, fill: Fill::default() }).unwrap().body
-    }
-
-    /// Whether the host has closed it.
-    fn closed(&mut self) -> bool {
-        self.ask(0, Question::Getattr { ino: ROOT_INO }).is_err()
-    }
-}
-
-fn create(name: &str) -> Op {
-    Op::Create { parent: ROOT_INO, name: name.to_owned().into(), mode: 0o644 }
-}
-
-fn unlink(name: &str) -> Op {
-    Op::Unlink { parent: ROOT_INO, name: name.to_owned().into() }
-}
 
 #[test]
 fn what_one_machine_does_the_other_sees_at_once() {
@@ -194,22 +147,10 @@ fn a_connection_that_speaks_from_other_memory_is_refused() {
 }
 
 #[test]
-fn a_session_is_refused_to_another_machine_and_the_first_keeps_it() {
-    let host = Host::start("other");
-    host.machines.place(address(3), "mch_fork", Some("pnt_1"));
-    let (mut parent, mut fork) = (Raw::open(&host, 2), Raw::open(&host, 3));
-    parent.hello(0, 7).unwrap();
-    let who = Who { id: "mch_fork".into(), name: "name-of-mch_fork".into(), from: Some("pnt_1".into()) };
-    assert_eq!(fork.hello(1, 7), Err(Refusal::OtherMachine(who)));
-    assert!(fork.closed());
-    parent.commit(0, 1, create("x")).unwrap();
-}
-
-#[test]
 fn only_a_machine_that_says_hello_is_served() {
     let host = Host::start("order");
     assert!(matches!(Raw::open(&host, 2).commit(0, 1, create("x")), Err(Refusal::Protocol(_))));
-    assert!(matches!(Raw::open(&host, 99).hello(0, 7), Err(Refusal::Unplaced(_))));
+    assert!(matches!(Raw::open(&host, 251).hello(0, 7), Err(Refusal::Unplaced(_))));
     let mut twice = Raw::open(&host, 2);
     twice.hello(0, 7).unwrap();
     assert!(matches!(twice.hello(0, 7), Err(Refusal::Protocol(_))));
@@ -218,7 +159,7 @@ fn only_a_machine_that_says_hello_is_served() {
 
 /// A daemon whose memory turns out to be a copy: it must introduce itself anew before anything else.
 #[test]
-fn a_daemon_that_came_back_says_hello_again_and_a_fork_is_told_who_it_is() {
+fn a_daemon_that_came_back_says_hello_again() {
     let host = Host::start("came-back");
     let mark = Arc::new(AtomicU64::new(0));
     let questions = Arc::new(AtomicU64::new(0));
@@ -236,15 +177,6 @@ fn a_daemon_that_came_back_says_hello_again_and_a_fork_is_told_who_it_is() {
     mark.store(1, Ordering::SeqCst);
     daemon.lookup(ROOT_INO, b"x").unwrap();
     assert_eq!(questions.load(Ordering::SeqCst), 5, "a hello and a question");
-
-    // A fork: the same memory, but the host is told of another machine.
-    mark.store(2, Ordering::SeqCst);
-    host.machines.place(address(2), "mch_fork", Some("pnt_1"));
-    let begun = Instant::now();
-    let Err(Fault::Refused(Refusal::OtherMachine(who))) = daemon.unlink(ROOT_INO, b"x") else { panic!("a fork wrote as its parent") };
-    assert_eq!((who.id.as_str(), who.from.as_deref()), ("mch_fork", Some("pnt_1")));
-    assert!(begun.elapsed() < LONG / 2, "asking longer would not help");
-    assert_eq!(host.history().len(), 1);
 }
 
 #[test]
@@ -315,43 +247,12 @@ fn check_history(host: &Host, told: &HashMap<u128, Told>) {
     }
 }
 
-/// A small generator of repeatable random numbers (xorshift).
-struct Dice(u64);
-
-impl Dice {
-    fn roll(&mut self, sides: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 % sides
-    }
-}
-
-/// Random operations on few names in two directories, so that machines get in each other's way.
 fn play(client: &Client, dice: &mut Dice, rounds: usize) -> Told {
-    let mut told = Told::new();
-    for _ in 0..rounds {
-        let mut place = || {
-            let parent = match dice.roll(2) {
-                0 => ROOT_INO,
-                _ => client.lookup(ROOT_INO, b"d").map_or(ROOT_INO, |dir| dir.ino),
-            };
-            (parent, Bytes::from(["a", "b", "c", "d"][dice.roll(4) as usize]))
-        };
-        let ((parent, name), (new_parent, new_name)) = (place(), place());
-        let ino = client.lookup(parent, &name).map_or(ROOT_INO, |attr| attr.ino);
-        let op = match dice.roll(8) {
-            0 | 1 => Op::Create { parent, name, mode: 0o644 },
-            2 => Op::Mkdir { parent, name, mode: 0o755 },
-            3 => Op::Write { ino, offset: dice.roll(9000), data: vec![dice.roll(256) as u8; dice.roll(6000) as usize].into() },
-            4 => Op::Truncate { ino, size: dice.roll(9000) },
-            5 => Op::Unlink { parent, name },
-            6 => Op::Rmdir { parent, name },
-            _ => Op::Rename { parent, name, new_parent, new_name },
-        };
-        told.push((op.clone(), client.commit(op).map(|done| (done.seq, done.result))));
-    }
-    told
+    let one = |_| {
+        let op = any_op(client, dice);
+        (op.clone(), client.commit(op).map(|done| (done.seq, done.result)))
+    };
+    (0..rounds).map(one).collect()
 }
 
 #[test]

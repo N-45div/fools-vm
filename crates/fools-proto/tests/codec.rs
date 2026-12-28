@@ -2,8 +2,8 @@
 //! arrives, whole, cut, changed or made up, does worse than an error.
 
 use fools_proto::codec::{length, WireError, PREFIX};
-use fools_proto::wire::{Answer, Ask, Attached, Fill, Question, Refusal, Reply, Who, MAX_DATA, MAX_FRAME, MAX_TEXT, VERSION};
-use fools_store::{Attr, BranchId, Bytes, DirEntry, FileKind, Op, OpResult, MAX_NAME};
+use fools_proto::wire::{Answer, Ask, Attached, Fill, Question, Refusal, Reply, Was, Who, MAX_DATA, MAX_FRAME, MAX_TEXT, VERSION};
+use fools_store::{Attr, BranchId, Bytes, DirEntry, FileKind, Op, OpResult, Version, MAX_NAME};
 use proptest::collection::vec;
 use proptest::option;
 use proptest::prelude::*;
@@ -45,9 +45,13 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+fn was() -> impl Strategy<Value = Was> {
+    (text(), any::<u64>()).prop_map(|(machine, branch)| Was { machine, branch: BranchId(branch) })
+}
+
 fn ask() -> impl Strategy<Value = Ask> {
     let body = prop_oneof![
-        (any::<u128>(), any::<u64>()).prop_map(|(session, seen)| Question::Hello { session, seen }),
+        (any::<u128>(), any::<u64>(), option::of(was())).prop_map(|(session, seen, was)| Question::Hello { session, seen, was }),
         (any::<u64>(), name()).prop_map(|(parent, name)| Question::Lookup { parent, name }),
         any::<u64>().prop_map(|ino| Question::Getattr { ino }),
         (any::<u64>(), option::of((any::<u64>(), name()))).prop_map(|(ino, after)| Question::Readdir { ino, after }),
@@ -78,11 +82,19 @@ fn who() -> impl Strategy<Value = Who> {
     (text(), text(), option::of(text())).prop_map(|(id, name, from)| Who { id, name, from })
 }
 
+fn origin() -> impl Strategy<Value = Version> {
+    (any::<u64>(), any::<u64>()).prop_map(|(branch, seq)| Version { branch: BranchId(branch), seq })
+}
+
 fn answer() -> impl Strategy<Value = Answer> {
     let entry = (name(), any::<u64>(), kind()).prop_map(|(name, ino, kind)| DirEntry { name, ino, kind });
     let result = prop_oneof![any::<u64>().prop_map(OpResult::Created), any::<u64>().prop_map(OpResult::Written), Just(OpResult::Done)];
     let body = prop_oneof![
-        (who(), any::<u64>()).prop_map(|(who, branch)| Ok(Reply::Hello(Attached { who, branch: BranchId(branch) }))),
+        (who(), any::<u64>(), option::of(origin())).prop_map(|(who, branch, origin)| Ok(Reply::Hello(Attached {
+            who,
+            branch: BranchId(branch),
+            origin
+        }))),
         attr().prop_map(|attr| Ok(Reply::Attr(attr))),
         (vec(entry, 0..40), any::<bool>()).prop_map(|(entries, more)| Ok(Reply::Entries { entries, more })),
         data().prop_map(|data| Ok(Reply::Data(data))),
@@ -90,7 +102,8 @@ fn answer() -> impl Strategy<Value = Answer> {
         (any::<i32>(), text()).prop_map(|(errno, why)| Err(Refusal::Volume { errno, why })),
         Just(Err(Refusal::Fenced)),
         Just(Err(Refusal::MarkChanged)),
-        who().prop_map(|who| Err(Refusal::OtherMachine(who))),
+        Just(Err(Refusal::Collision)),
+        text().prop_map(|why| Err(Refusal::Stranded(why))),
         text().prop_map(|why| Err(Refusal::Unplaced(why))),
         text().prop_map(|why| Err(Refusal::Protocol(why))),
     ];
@@ -171,7 +184,15 @@ fn the_most_data_fits_and_one_byte_more_is_refused() {
     let name = Bytes::from(vec![b'n'; MAX_NAME + 1]);
     assert_eq!(Ask { n: 1, mark: 0, body: Question::Lookup { parent: 1, name } }.encode(), Err(WireError::TooLong));
     let why = "y".repeat(MAX_TEXT + 1);
-    assert_eq!(Answer { n: 1, seq: 0, body: Err(Refusal::Unplaced(why)) }.encode(), Err(WireError::TooLong));
+    assert_eq!(Answer { n: 1, seq: 0, body: Err(Refusal::Unplaced(why.clone())) }.encode(), Err(WireError::TooLong));
+    assert_eq!(Answer { n: 1, seq: 0, body: Err(Refusal::Stranded(why)) }.encode(), Err(WireError::TooLong));
+
+    let hello = |length| {
+        let was = Some(Was { machine: "m".repeat(length), branch: BranchId(3) });
+        Ask { n: 1, mark: 1, body: Question::Hello { session: 5, seen: 9, was } }
+    };
+    assert_eq!(Ask::decode(payload(hello(MAX_TEXT).encode().unwrap())), Ok(hello(MAX_TEXT)));
+    assert_eq!(hello(MAX_TEXT + 1).encode(), Err(WireError::TooLong));
 }
 
 #[test]
@@ -200,7 +221,7 @@ fn a_claim_inside_a_message_is_not_believed() {
 
 #[test]
 fn a_hello_of_a_stranger_or_of_another_version_says_so() {
-    let hello = payload(Ask { n: 1, mark: 0, body: Question::Hello { session: 5, seen: 0 } }.encode().unwrap()).to_vec();
+    let hello = payload(Ask { n: 1, mark: 0, body: Question::Hello { session: 5, seen: 0, was: None } }.encode().unwrap()).to_vec();
     let mut stranger = hello.clone();
     stranger[17] = b'x';
     assert_eq!(Ask::decode(stranger.into()), Err(WireError::Stranger));

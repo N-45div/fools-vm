@@ -11,6 +11,7 @@ use fools_proto::daemon::daemon_client::DaemonClient;
 use fools_proto::daemon::TextRequest;
 use fools_proto::init::guest_client::GuestClient;
 use fools_proto::init::{ConfigureRequest, Hook, HookRequest, Why};
+use fools_store::ROOT_INO;
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
@@ -268,23 +269,30 @@ fn the_daemon_answers_init_and_tells_who_it_is() {
     assert_eq!(status["volume"]["session"].as_str().unwrap().len(), 32);
 
     // The hook asks the host itself: `from` is told only until the machine runs.
+    // Before a capture it asks for the volume's present, for forks are cut at what it has seen.
+    let other = host.client(3);
+    let late = other.create(ROOT_INO, b"late", 0o644).unwrap();
+    assert_eq!((other.seen(), &daemon.status()["volume"]["seen"]), (3, &2.into()));
     daemon.hook(Hook::BeforeCapture);
+    assert_eq!(daemon.status()["volume"]["seen"], 3);
     assert!(!daemon.events().contains("who-in-hook"));
     host.machines.place(address(2), "mch_2", Some("pnt_1"));
     daemon.hook(Hook::AfterWake);
     let events = daemon.events();
     assert!(events.contains("configure machine=mch_of_init why=WHY_STARTED"), "{events}");
     assert!(events.contains("hook HOOK_BEFORE_CAPTURE"), "{events}");
-    assert!(events.contains(r#"who-in-hook mch_2 "name-of-mch_2" from=Some("pnt_1") after"#), "{events}");
+    assert!(events.contains(r#"who-in-hook mch_2 "name-of-mch_2" from=Some("pnt_1") branch=0 after"#), "{events}");
 
-    // A fork: refused, but told who it is.
+    // A fork: the same memory in another machine, and from here on a branch of its own.
     host.machines.place(address(2), "mch_fork", Some("pnt_2"));
     daemon.hook(Hook::AfterStartFromPoint);
+    other.unlink(ROOT_INO, b"late").unwrap();
     let events = daemon.events();
-    assert!(events.contains(r#"who-in-hook mch_fork "name-of-mch_fork" from=Some("pnt_2") REFUSED"#), "{events}");
-    assert_eq!(errno(fs::read(volume.join("x"))), libc::EIO);
-    assert_eq!(daemon.status()["volume"]["machine"], "mch_fork");
-    host.machines.place(address(2), "mch_2", None);
+    assert!(events.contains(r#"who-in-hook mch_fork "name-of-mch_fork" from=Some("pnt_2") branch=1 cut from branch 0 at 3 after"#), "{events}");
+    let status = daemon.status();
+    assert_eq!((&status["volume"]["machine"], &status["volume"]["branch"]), (&"mch_fork".into(), &1.into()));
+    assert_eq!(status["volume"]["origin"], serde_json::json!({ "branch": 0, "version": 3 }));
+    assert_eq!(fs::metadata(volume.join("late")).unwrap().ino(), late.ino);
 
     // The host restarts under an open file.
     let mut open = OpenOptions::new().append(true).open(volume.join("x")).unwrap();

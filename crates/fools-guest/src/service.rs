@@ -2,7 +2,7 @@
 //! (`fools.guest.Daemon`), on the socket init names. The first `Configure`
 //! mounts the volume and starts the watch.
 
-use crate::client::{Client, Fault, Options};
+use crate::client::{told, Client, Options};
 use crate::config::Config;
 use crate::files::Files;
 use crate::state::State;
@@ -12,7 +12,6 @@ use fools_proto::daemon::daemon_server::{Daemon, DaemonServer};
 use fools_proto::daemon::{TextAnswer, TextRequest};
 use fools_proto::init::guest_server::{Guest, GuestServer};
 use fools_proto::init::{ConfigureAnswer, ConfigureRequest, Hook, HookAnswer, HookRequest};
-use fools_proto::wire::{Refusal, Who};
 use fuser::BackgroundSession;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -50,13 +49,8 @@ impl Service {
 fn who_now(client: &Client) -> String {
     let begun = Instant::now();
     let (greeted, tries) = client.greet(IN_A_HOOK);
-    let told = |who: &Who| format!("{} {:?} from={:?}", who.id, who.name, who.from);
-    let said = match greeted {
-        Ok(attached) => told(&attached.who),
-        Err(Fault::Refused(Refusal::OtherMachine(who))) => format!("{} REFUSED, the session is another machine's,", told(&who)),
-        Err(fault) => format!("failed: {fault:?}"),
-    };
-    format!("{said} after {} us, {tries} tries", begun.elapsed().as_micros())
+    let said = greeted.map_or_else(|fault| format!("failed: {fault:?}"), |attached| told(&attached));
+    format!("{said} after {} us, {tries} tries, seen={}", begun.elapsed().as_micros(), client.seen())
 }
 
 #[tonic::async_trait]
@@ -81,16 +75,17 @@ impl Guest for Service {
         let moment = request.into_inner().moment();
         self.state.events.add("hook", moment.as_str_name());
         self.state.hooked(moment.as_str_name());
-        if moment != Hook::BeforeCapture {
-            // Asked before the hook is answered: only until then does the cluster still
-            // know the point a machine came from. It forgets it as the machine runs.
-            let state = Arc::clone(&self.state);
-            let asked = tokio::task::spawn_blocking(move || {
-                let said = state.client().map_or_else(|| "not configured".into(), |client| who_now(client));
-                state.events.add("who-in-hook", said);
-            });
-            asked.await.map_err(|error| Status::internal(error.to_string()))?;
-        }
+        // Asked before the hook is answered. Before a capture, so that forks are cut at the
+        // volume's present and not at the last thing this machine happened to ask. If that fails
+        // the capture goes on: the cut is then older, and still one. After it, because only until
+        // the answer does the cluster know the point a machine came from.
+        let what = if moment == Hook::BeforeCapture { "who-before-capture" } else { "who-in-hook" };
+        let state = Arc::clone(&self.state);
+        let asked = tokio::task::spawn_blocking(move || {
+            let said = state.client().map_or_else(|| "not configured".into(), |client| who_now(client));
+            state.events.add(what, said);
+        });
+        asked.await.map_err(|error| Status::internal(error.to_string()))?;
         Ok(Response::new(HookAnswer { done: true }))
     }
 }

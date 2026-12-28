@@ -10,7 +10,7 @@ use fools_host::volume::Volume;
 use fools_host::{server, worker::Worker};
 use fools_proto::cluster::hosted_server::{Hosted, HostedServer};
 use fools_proto::cluster::{HostedCallRequest, HostedChunk, Placed, WhoIsRequest};
-use fools_store::{BranchId, Record, Store};
+use fools_store::{BranchId, BranchInfo, LogStore, Record, Store};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -93,10 +93,10 @@ pub fn address(n: u8) -> IpAddr {
 }
 
 impl Host {
-    /// A new volume, and machines `mch_2` to `mch_40` at their addresses.
+    /// A new volume, and machines `mch_2` to `mch_250` at their addresses.
     pub fn start(tag: &str) -> Self {
         let machines = Machines::default();
-        for n in 2..=40 {
+        for n in 2..=250 {
             machines.place(address(n), &format!("mch_{n}"), None);
         }
         let mut host = Self { at: SocketAddr::from(([127, 0, 0, 1], 0)), machines, dir: Scratch::new(tag), running: None };
@@ -144,8 +144,21 @@ impl Host {
 
     /// Everything committed on the main branch.
     pub fn history(&self) -> Vec<Record> {
+        self.history_of(BranchId::MAIN)
+    }
+
+    /// Everything in a branch's history, what it has from its parent included.
+    pub fn history_of(&self, branch: BranchId) -> Vec<Record> {
+        self.look(|store| store.tail(branch, 0, usize::MAX).unwrap())
+    }
+
+    pub fn branches(&self) -> Vec<BranchInfo> {
+        self.look(|store| store.branches())
+    }
+
+    pub fn look<T>(&self, at: impl FnOnce(&LogStore) -> T) -> T {
         let running = self.running.as_ref().unwrap();
-        running.runtime.block_on(async { running.volume.store().await.tail(BranchId::MAIN, 0, usize::MAX).unwrap() })
+        running.runtime.block_on(async { at(&*running.volume.store().await) })
     }
 
     /// The daemon's part that speaks to the host, in machine `n`.
@@ -158,4 +171,10 @@ impl Host {
 pub fn client(host: SocketAddr, n: u8, patience: Duration, mark: Arc<AtomicU64>) -> Client {
     let options = Options { host, local: Some(address(n)), patience };
     Client::new(options, move || mark.load(Ordering::SeqCst), Arc::new(Events::default())).unwrap()
+}
+
+/// The daemon in machine `n`, started from a point of `parent` taken now: its memory, with another `sequence`.
+pub fn fork(parent: &Client, host: SocketAddr, n: u8, sequence: u64) -> Client {
+    let options = Options { host, local: Some(address(n)), patience: Duration::from_secs(20) };
+    parent.carried_on(options, move || sequence, Arc::new(Events::default()))
 }

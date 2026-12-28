@@ -98,8 +98,8 @@ async fn it_says_who_calls_and_keeps_what_it_acknowledged_when_killed() {
     let host = dir.start();
     let mut stream = TcpStream::connect(&host.at).unwrap();
     let who = Who { id: "mch_1".into(), name: "one".into(), from: Some("pnt_1".into()) };
-    let hello = || Question::Hello { session: 9, seen: 0 };
-    let expected = Answer { n: 1, seq: 0, body: Ok(Reply::Hello(Attached { who, branch: BranchId::MAIN })) };
+    let hello = || Question::Hello { session: 9, seen: 0, was: None };
+    let expected = Answer { n: 1, seq: 0, body: Ok(Reply::Hello(Attached { who, branch: BranchId::MAIN, origin: None })) };
     assert_eq!(ask(&mut stream, 1, hello()), expected);
     let commit = || {
         let op = Op::Create { parent: ROOT_INO, name: Bytes::from_static(b"\xff not text"), mode: 0o644 };
@@ -129,7 +129,7 @@ fn it_refuses_nonsense_and_lives_on() {
     }
     // Nobody is on the worker's socket here.
     let mut stream = TcpStream::connect(&host.at).unwrap();
-    assert!(matches!(ask(&mut stream, 1, Question::Hello { session: 9, seen: 0 }).body, Err(Refusal::Unplaced(_))));
+    assert!(matches!(ask(&mut stream, 1, Question::Hello { session: 9, seen: 0, was: None }).body, Err(Refusal::Unplaced(_))));
 }
 
 #[test]

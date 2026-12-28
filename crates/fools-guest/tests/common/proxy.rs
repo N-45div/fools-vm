@@ -3,11 +3,12 @@
 //! sees the same machine.
 
 use fools_proto::codec::{length, PREFIX};
-use fools_proto::wire::Ask;
+use fools_proto::wire::{Answer, Ask};
 use fools_store::Bytes;
 use socket2::{Domain, Socket, Type};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// What becomes of a question.
@@ -20,22 +21,54 @@ pub enum Fate {
     LoseAnswer,
 }
 
-/// Starts one; gives the address to call.
+/// A proxy that takes no more connections once this is dropped.
+pub struct Door {
+    pub at: SocketAddr,
+    ended: Arc<AtomicBool>,
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        self.ended.store(true, Ordering::SeqCst);
+        // So that it looks.
+        let _ = TcpStream::connect(self.at);
+    }
+}
+
+/// Starts one that stays; gives the address to call.
 pub fn start(host: SocketAddr, fate: impl Fn(&Ask) -> Fate + Send + Sync + 'static) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let at = listener.local_addr().unwrap();
-    let fate = Arc::new(fate);
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let fate = Arc::clone(&fate);
-            // An error on either side ends both, which is what a broken connection is.
-            std::thread::spawn(move || pass(stream?, host, &*fate));
-        }
-    });
+    let door = start_with(host, fate, |_, _| {});
+    let at = door.at;
+    std::mem::forget(door);
     at
 }
 
-fn pass(mut daemon: TcpStream, to: SocketAddr, fate: &dyn Fn(&Ask) -> Fate) -> io::Result<()> {
+/// The same, and `answered` is called when the host has answered and before the daemon
+/// is told: until it returns, the operation is done and its caller does not know.
+pub fn start_with(
+    host: SocketAddr,
+    fate: impl Fn(&Ask) -> Fate + Send + Sync + 'static,
+    answered: impl Fn(&Ask, &Answer) + Send + Sync + 'static,
+) -> Door {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    let (fate, answered) = (Arc::new(fate), Arc::new(answered));
+    let ended = Arc::new(AtomicBool::new(false));
+    let has_ended = Arc::clone(&ended);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            if has_ended.load(Ordering::SeqCst) {
+                return;
+            }
+            let (fate, answered) = (Arc::clone(&fate), Arc::clone(&answered));
+            // An error on either side ends both, which is what a broken connection is.
+            std::thread::spawn(move || pass(stream?, host, &*fate, &*answered));
+        }
+    });
+    Door { at, ended }
+}
+
+fn pass(mut daemon: TcpStream, to: SocketAddr, fate: &dyn Fn(&Ask) -> Fate, answered: &dyn Fn(&Ask, &Answer)) -> io::Result<()> {
     let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
     socket.bind(&SocketAddr::new(daemon.peer_addr()?.ip(), 0).into())?;
     socket.connect(&to.into())?;
@@ -44,12 +77,14 @@ fn pass(mut daemon: TcpStream, to: SocketAddr, fate: &dyn Fn(&Ask) -> Fate) -> i
     host.set_nodelay(true)?;
     loop {
         let question = frame(&mut daemon)?;
-        let fate = fate(&Ask::decode(Bytes::copy_from_slice(&question[PREFIX..]))?);
+        let ask = Ask::decode(Bytes::copy_from_slice(&question[PREFIX..]))?;
+        let fate = fate(&ask);
         if fate == Fate::LoseQuestion {
             return Ok(());
         }
         host.write_all(&question)?;
         let answer = frame(&mut host)?;
+        answered(&ask, &Answer::decode(Bytes::copy_from_slice(&answer[PREFIX..]))?);
         if fate == Fate::LoseAnswer {
             return Ok(());
         }

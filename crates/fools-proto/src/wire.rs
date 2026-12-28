@@ -6,13 +6,13 @@
 //! carries the `mark` of the memory it was asked in, and every answer the
 //! version of the volume it speaks of.
 
-use fools_store::{Attr, BranchId, Bytes, DirEntry, Ino, Op, OpResult, Seq};
+use fools_store::{Attr, BranchId, Bytes, DirEntry, Ino, Op, OpResult, Seq, Version};
 
 /// The port `fools-host` listens on unless its config says otherwise.
 pub const PORT: u16 = 7070;
 
 /// The version of this protocol; a host refuses any other.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// The most file bytes, or bytes of directory entries, in one message.
 pub const MAX_DATA: usize = 1 << 20;
@@ -39,8 +39,11 @@ pub enum Question {
     /// Opens a connection for `session`; it replaces the session's earlier one.
     Hello {
         session: u128,
-        /// The highest version any answer has told this daemon.
+        /// The highest version any answer has told this daemon, on the branch it was on.
         seen: Seq,
+        /// What the last answered hello told this memory; absent before the first. If
+        /// that was another machine than the one that calls now, this is a fork.
+        was: Option<Was>,
     },
     Lookup {
         parent: Ino,
@@ -69,6 +72,14 @@ pub enum Question {
         op: Op,
         fill: Fill,
     },
+}
+
+/// The machine a memory was in as it last heard from the host, and its branch. The
+/// host's own words given back: what init says of the machine is late in a fork.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Was {
+    pub machine: String,
+    pub branch: BranchId,
 }
 
 /// What the host fills into an operation as it commits it, because the machine
@@ -118,6 +129,8 @@ pub enum Reply {
 pub struct Attached {
     pub who: Who,
     pub branch: BranchId,
+    /// Where the branch was cut from its parent; absent for the main branch.
+    pub origin: Option<Version>,
 }
 
 /// The machine the worker says has the caller's address.
@@ -137,8 +150,12 @@ pub enum Refusal {
     Fenced,
     /// The question was asked in other memory than the connection's hello. Nothing was done.
     MarkChanged,
-    /// The session belongs to another machine than the caller, who is given: a fork.
-    OtherMachine(Who),
+    /// The volume cannot place this memory: what it says it was does not fit the
+    /// volume's own record. Why, in short. Final, for a guess would show it other files.
+    Stranded(String),
+    /// The session has done another operation under this number on this branch. This one
+    /// was not done; it can be under another session.
+    Collision,
     /// The worker does not say which machine calls.
     Unplaced(String),
     /// Not this protocol, or not in its order.

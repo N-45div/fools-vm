@@ -4,7 +4,7 @@
 use crate::committer::{Caller, Committer, Job, Said};
 use fools_proto::codec::ENTRY;
 use fools_proto::errno::errno;
-use fools_proto::wire::{Fill, Question, Refusal, Reply, Who, MAX_DATA};
+use fools_proto::wire::{Fill, Question, Refusal, Reply, Was, Who, MAX_DATA};
 use fools_store::{BranchId, Error, LogStore, Op, Recovery, Seq, Store, Version};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,10 +33,11 @@ impl Volume {
     pub fn open(path: &Path) -> fools_store::Result<Self> {
         let store = LogStore::open(path)?;
         let recovery = store.recovery();
+        let branches = store.branches();
         let store = Arc::new(RwLock::new(store));
         let batches = Arc::default();
         let (jobs, waiting) = mpsc::channel(WAITING);
-        let committer = Committer::new(Arc::clone(&store), Arc::clone(&batches));
+        let committer = Committer::new(Arc::clone(&store), Arc::clone(&batches), branches);
         std::thread::Builder::new().name("committer".into()).spawn(move || committer.run(waiting))?;
         Ok(Self { store, jobs, batches, recovery })
     }
@@ -56,9 +57,11 @@ impl Volume {
         self.store.read().await
     }
 
-    /// Binds the caller's session to its machine and to this connection.
-    pub async fn hello(&self, caller: Caller, who: Who) -> Said {
-        self.job(|answer| Job::Hello { caller, who, answer }).await
+    /// Finds the branch of the machine `who` whose memory says it had `seen` and that
+    /// it `was`, makes it if this is a fork's first hello, and binds the session in
+    /// that machine to this connection.
+    pub async fn hello(&self, caller: Caller, who: Who, seen: Seq, was: Option<Was>) -> Said {
+        self.job(|answer| Job::Hello { caller, who, seen, was, answer }).await
     }
 
     pub async fn commit(&self, caller: Caller, counter: u64, op: Op, fill: Fill) -> Said {

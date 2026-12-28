@@ -2,7 +2,7 @@
 //! service, asked again on a new connection until it is answered or the
 //! daemon's patience is over. Knows nothing of FUSE.
 //!
-//! Three things make this safe, and all happen under the one lock on the
+//! Five things make this safe, and all happen under the one lock on the
 //! connection:
 //!
 //! * A connection begins with a hello that names this daemon's session, and is
@@ -12,10 +12,16 @@
 //!   once.
 //! * `seen` is raised to an answer's version before anyone gets the answer. At
 //!   any hello, nothing this daemon ever gave out is of a later version.
+//! * An operation that was sent keeps its session as well, also if the daemon takes
+//!   another meanwhile: see [`Refusal::Collision`].
+//! * A hello says what the last answered one told this memory: its machine and
+//!   branch. The host makes a fork's branch from that and `seen`, so at every
+//!   instant `seen` must be a version of that branch which this memory was told;
+//!   see [`Client::hello`] for why it is.
 
 use crate::events::Events;
 use crate::link::Link;
-use fools_proto::wire::{Attached, Fill, Question, Refusal, Reply, MAX_DATA};
+use fools_proto::wire::{Attached, Fill, Question, Refusal, Reply, Was, MAX_DATA};
 use fools_store::{Attr, Bytes, DirEntry, Ino, Op, OpResult, Seq, MAX_NAME};
 use std::fs::File;
 use std::io::{self, Read};
@@ -40,21 +46,42 @@ pub struct Options {
     pub patience: Duration,
 }
 
-pub struct Client {
-    options: Options,
+/// What a hello says of this memory.
+#[derive(Clone)]
+struct Own {
     /// Names this daemon to the host for as long as it lives, and in every fork of it.
     session: u128,
+    /// The sequence of the memory that the session was made in.
+    made_in: u64,
+    /// What the last answered hello said; `None` before the first.
+    was: Option<Was>,
+}
+
+/// A connection and what it was opened for.
+struct Open {
+    /// The sequence of the memory it was opened in.
+    sequence: u64,
+    /// The session it said hello for.
+    session: u128,
+    link: Link,
+}
+
+pub struct Client {
+    options: Options,
+    /// Written only with `link` locked.
+    own: Mutex<Own>,
     /// How often this memory was carried on from a point.
     sequence: Box<dyn Fn() -> u64 + Send + Sync>,
     events: Arc<Events>,
-    /// The connection, and the sequence it was opened in.
-    link: Mutex<Option<(u64, Link)>>,
+    link: Mutex<Option<Open>>,
     /// The highest version any answer has told. Written only with `link` locked.
     seen: AtomicU64,
     /// The number of the last operation.
     counter: AtomicU64,
     /// What the last hello was answered.
     greeted: Mutex<Option<Result<Attached, Refusal>>>,
+    /// How often another memory was found to use this one's session: 0 unless something is wrong.
+    collisions: AtomicU64,
     /// Whether the last try failed: only the first failure of a row is logged.
     lost: AtomicBool,
 }
@@ -135,31 +162,79 @@ fn name(name: &[u8]) -> Result<Bytes> {
     Ok(Bytes::copy_from_slice(name))
 }
 
+/// A new session.
+fn draw() -> io::Result<u128> {
+    let mut session = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut session)?;
+    Ok(u128::from_le_bytes(session))
+}
+
+/// The session of a copy that was made before any hello was answered: another in each machine.
+/// It is mixed (FNV-1a) and not drawn: two forks of one point may draw the same random bytes.
+fn session_in(machine: &str, session: u128) -> u128 {
+    machine.bytes().fold(session, |mixed, byte| (mixed ^ u128::from(byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013B))
+}
+
 /// The host answered a question with an answer to another kind of question.
 fn mismatch() -> Fault {
     Fault::GaveUp("the host's answer does not fit the question".into())
 }
 
+/// Who and where the host says this daemon is, for the events.
+pub fn told(Attached { who, branch, origin }: &Attached) -> String {
+    let cut = origin.map_or_else(String::new, |origin| format!(" cut from branch {} at {}", origin.branch.0, origin.seq));
+    format!("{} {:?} from={:?} branch={}{cut}", who.id, who.name, who.from, branch.0)
+}
+
 impl Client {
     /// A client with a new session. Connects when first asked something.
     pub fn new(options: Options, sequence: impl Fn() -> u64 + Send + Sync + 'static, events: Arc<Events>) -> io::Result<Self> {
-        let mut session = [0; 16];
-        File::open("/dev/urandom")?.read_exact(&mut session)?;
+        let own = Own { session: draw()?, made_in: sequence(), was: None };
         Ok(Self {
             options,
-            session: u128::from_le_bytes(session),
+            own: Mutex::new(own),
             sequence: Box::new(sequence),
             events,
             link: Mutex::default(),
             seen: AtomicU64::new(0),
             counter: AtomicU64::new(0),
             greeted: Mutex::default(),
+            collisions: AtomicU64::new(0),
             lost: AtomicBool::new(false),
         })
     }
 
+    /// What a capture of this machine and a start from that point make: a daemon with a
+    /// copy of this one's memory. For tests, which have no machine to capture. The
+    /// connection is not copied: in a fork it is of no use, and never used again.
+    #[doc(hidden)]
+    pub fn carried_on(&self, options: Options, sequence: impl Fn() -> u64 + Send + Sync + 'static, events: Arc<Events>) -> Self {
+        Self {
+            options,
+            own: Mutex::new(locked(&self.own).clone()),
+            sequence: Box::new(sequence),
+            events,
+            link: Mutex::default(),
+            seen: AtomicU64::new(self.seen()),
+            counter: AtomicU64::new(self.counter()),
+            greeted: Mutex::new(self.greeted()),
+            collisions: AtomicU64::new(self.collisions()),
+            lost: AtomicBool::new(self.lost.load(Ordering::Relaxed)),
+        }
+    }
+
     pub fn session(&self) -> u128 {
-        self.session
+        locked(&self.own).session
+    }
+
+    /// How often an operation's number had been used by another memory with this session.
+    pub fn collisions(&self) -> u64 {
+        self.collisions.load(Ordering::Relaxed)
+    }
+
+    /// The number of the last operation begun.
+    pub fn counter(&self) -> u64 {
+        self.counter.load(Ordering::Relaxed)
     }
 
     pub fn seen(&self) -> Seq {
@@ -275,6 +350,13 @@ impl Client {
 
     fn commit_with(&self, op: Op, fill: Fill) -> Result<Done> {
         let counter = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
+        self.commit_as(counter, op, fill)
+    }
+
+    /// Sends the operation `counter` until it is answered. For itself only for tests: what a
+    /// thread that waited for the answer as the machine was captured goes on to do in the copy.
+    #[doc(hidden)]
+    pub fn commit_as(&self, counter: u64, op: Op, fill: Fill) -> Result<Done> {
         match self.ask(Question::Commit { counter, op, fill })? {
             (seq, Reply::Committed { result, duplicate, attr }) => Ok(Done { seq, result, duplicate, attr }),
             _ => Err(mismatch()),
@@ -284,8 +366,9 @@ impl Client {
     /// Asks until there is an answer, and gives it with its version.
     fn ask(&self, question: Question) -> Result<(Seq, Reply)> {
         let until = Instant::now() + self.options.patience;
+        let mut sent_in = None;
         loop {
-            let tried = self.once(&mut locked(&self.link), &question);
+            let tried = self.once(&mut locked(&self.link), &question, &mut sent_in);
             match tried {
                 Ok((seq, Ok(reply))) => return Ok((seq, reply)),
                 Ok((_, Err(Refusal::Volume { errno, why }))) => return Err(Fault::Volume { errno, why }),
@@ -296,41 +379,78 @@ impl Client {
     }
 
     /// One try, on the connection there is or on a new one. The connection is kept only if it answered.
-    fn once(&self, kept: &mut Option<(u64, Link)>, question: &Question) -> Result<(Seq, Result<Reply, Refusal>), Miss> {
+    /// `sent_in` is the session an operation was first sent in. An earlier try may have done it, so
+    /// it is sent in that one again: in another, the host would not know it for a repetition.
+    fn once(&self, kept: &mut Option<Open>, question: &Question, sent_in: &mut Option<u128>) -> Result<(Seq, Result<Reply, Refusal>), Miss> {
         let sequence = (self.sequence)();
-        let mut link = match kept.take() {
-            Some((opened_in, link)) if opened_in == sequence => link,
-            _ => self.hello(sequence)?,
+        let session = sent_in.unwrap_or_else(|| self.session());
+        let mut open = match kept.take() {
+            Some(open) if open.sequence == sequence && open.session == session => open,
+            _ => self.hello(sequence, session)?,
         };
-        let answer = link.ask(sequence, question.clone(), ANSWER, || (self.sequence)() == sequence)?;
+        if matches!(question, Question::Commit { .. }) {
+            *sent_in = Some(open.session);
+        }
+        let answer = open.link.ask(sequence, question.clone(), ANSWER, || (self.sequence)() == sequence)?;
         match answer.body {
             Err(refusal @ (Refusal::Fenced | Refusal::MarkChanged | Refusal::Unplaced(_))) => Err(Miss::Again(format!("{refusal:?}"))),
-            Err(refusal @ (Refusal::OtherMachine(_) | Refusal::Protocol(_))) => Err(Miss::Never(refusal)),
+            Err(refusal @ (Refusal::Stranded(_) | Refusal::Protocol(_))) => Err(Miss::Never(refusal)),
+            Err(Refusal::Collision) => {
+                // Not done, neither now nor by an earlier try, so another session may do it.
+                // Operations of other threads that were sent already stay with theirs.
+                *sent_in = None;
+                self.collisions.fetch_add(1, Ordering::Relaxed);
+                let mut own = locked(&self.own);
+                if own.session == open.session {
+                    own.session = draw()?;
+                }
+                self.events.add("COLLISION", format!("another memory uses session {:032x}; from now on this is {:032x}", open.session, own.session));
+                // The host is not lost, and the next try says hello.
+                self.lost.store(true, Ordering::Relaxed);
+                Err(Miss::Again("the operation's number was used by another memory".into()))
+            }
             body => {
                 self.seen.fetch_max(answer.seq, Ordering::Relaxed);
-                *kept = Some((sequence, link));
+                *kept = Some(open);
                 Ok((answer.seq, body))
             }
         }
     }
 
     /// Opens a connection and introduces this daemon. Call with `link` locked.
-    fn hello(&self, sequence: u64) -> Result<Link, Miss> {
+    ///
+    /// `seen` is raised first and `was` set after. A capture between the two copies a
+    /// thread that stands between them, and the copy sets `was` as well before it lets
+    /// `link` go, so no hello is ever said from there. And if one were, it would be true:
+    /// `was` changes its branch only at a fork's first hello. The new branch then ends where
+    /// it was cut, at the `seen` that was sent, so that `seen` is a version of both branches.
+    /// (Only this daemon could have made the new branch longer, and it has not been let on.)
+    fn hello(&self, sequence: u64, session: u128) -> Result<Open, Miss> {
         let mut link = Link::open(self.options.host, self.options.local, CONNECT)?;
-        let hello = Question::Hello { session: self.session, seen: self.seen() };
+        let Own { made_in, was, .. } = locked(&self.own).clone();
+        let new = was.is_none();
+        let hello = Question::Hello { session, seen: self.seen(), was };
         let answer = link.ask(sequence, hello, ANSWER, || (self.sequence)() == sequence)?;
         match answer.body {
+            Ok(Reply::Hello(attached)) if new && made_in != sequence => {
+                // This memory was copied before it was ever told anything. The host takes it for
+                // a new daemon, as it takes its other copies, and may put them all on one branch.
+                // With one session, one's operations would pass there for repetitions of another's.
+                // Nothing was ever sent in the old one: that takes an answered hello.
+                let session = session_in(&attached.who.id, session);
+                *locked(&self.own) = Own { session, made_in: sequence, was: None };
+                self.hello(sequence, session)
+            }
             Ok(Reply::Hello(attached)) => {
                 self.seen.fetch_max(answer.seq, Ordering::Relaxed);
                 self.lost.store(false, Ordering::Relaxed);
-                let Attached { who, branch } = &attached;
-                let detail = format!("{} {:?} from={:?} branch={} tip={} mark={sequence}", who.id, who.name, who.from, branch.0, answer.seq);
-                self.events.add("attached", detail);
+                locked(&self.own).was = Some(Was { machine: attached.who.id.clone(), branch: attached.branch });
+                self.events.add("attached", format!("{} tip={} mark={sequence}", told(&attached), answer.seq));
                 *locked(&self.greeted) = Some(Ok(attached));
-                Ok(link)
+                Ok(Open { sequence, session, link })
             }
             Ok(_) => Err(Miss::Again("a hello was answered with something else".into())),
-            Err(refusal @ (Refusal::OtherMachine(_) | Refusal::Protocol(_))) => {
+            Err(refusal @ (Refusal::Stranded(_) | Refusal::Protocol(_))) => {
                 if !self.lost.swap(true, Ordering::Relaxed) {
                     self.events.add("host-refuses", format!("{refusal:?}"));
                 }
@@ -375,11 +495,11 @@ impl Client {
         }
     }
 
-    fn greet_on(&self, kept: &mut Option<(u64, Link)>, tries: &mut u32) -> Result<Attached, Miss> {
+    fn greet_on(&self, kept: &mut Option<Open>, tries: &mut u32) -> Result<Attached, Miss> {
         *tries += 1;
         let sequence = (self.sequence)();
         *kept = None;
-        *kept = Some((sequence, self.hello(sequence)?));
+        *kept = Some(self.hello(sequence, self.session())?);
         match self.greeted() {
             Some(Ok(attached)) => Ok(attached),
             _ => Err(Miss::Again("no hello was answered".into())),
