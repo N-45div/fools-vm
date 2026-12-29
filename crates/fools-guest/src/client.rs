@@ -434,6 +434,7 @@ impl Client {
         let mut until = Instant::now() + self.options.patience;
         let mut held = Duration::ZERO;
         loop {
+            let begun = Instant::now();
             let tried = self.once(&mut locked(&self.link), &question, &mut sent_in);
             match tried {
                 Ok((seq, Ok(reply))) => return Ok((seq, reply)),
@@ -452,8 +453,10 @@ impl Client {
                         return Err(Fault::GaveUp(why));
                     }
                     std::thread::sleep(HELD_REST);
-                    held += HELD_REST;
-                    until += HELD_REST;
+                    // The whole try, not the rest alone: so it is the time by the clock that is bounded.
+                    let spent = begun.elapsed();
+                    held += spent;
+                    until += spent;
                 }
             }
         }

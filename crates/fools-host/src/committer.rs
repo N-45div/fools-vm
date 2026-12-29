@@ -156,9 +156,21 @@ struct Hold {
     until: Instant,
     /// The machines to be captured.
     invited: Vec<String>,
-    /// Those of them whose daemon was told of the cut.
-    told: Vec<String>,
+    /// Those of them whose daemon was told of the cut, each with the connection that was told.
+    /// A daemon keeps a connection only once it has kept what the hello on it was answered: so
+    /// one whose connection has ended since is told of no more, as its memory may not have the cut.
+    told: Vec<(String, u64)>,
 }
+
+impl Hold {
+    fn told(self) -> Vec<String> {
+        self.told.into_iter().map(|(machine, _)| machine).collect()
+    }
+}
+
+/// For so long after a hold of a branch has ended, no other hold of it begins: the operations
+/// that waited are done first. A daemon asks again every 25 ms, see `fools-guest`.
+const REST: Duration = Duration::from_secs(1);
 
 pub struct Committer {
     store: Arc<RwLock<LogStore>>,
@@ -183,6 +195,8 @@ pub struct Committer {
     taken: HashSet<(Universe, String)>,
     /// The branches held still, or that were until their time ran out. In no log.
     holds: HashMap<BranchId, Hold>,
+    /// Until when a branch whose hold was ended is not held again, see [`REST`].
+    rests: HashMap<BranchId, Instant>,
     /// The time of the round at hand: a hold is in force for all of a round or for none of it.
     now: Instant,
 }
@@ -230,7 +244,21 @@ impl Committer {
             }
         }
         let (newest, speaking, holds) = Default::default();
-        Self { store, batches, volume, next: first, branches: machines, newest, speaking, named, universes, taken, holds, now: Instant::now() }
+        Self {
+            store,
+            batches,
+            volume,
+            next: first,
+            branches: machines,
+            newest,
+            speaking,
+            named,
+            universes,
+            taken,
+            holds,
+            rests: HashMap::new(),
+            now: Instant::now(),
+        }
     }
 
     /// Until every sender of jobs is gone.
@@ -287,6 +315,9 @@ impl Committer {
                 }
                 Job::Gone { conn } => {
                     self.speaking.remove(&conn);
+                    for hold in self.holds.values_mut() {
+                        hold.told.retain(|(_, told)| *told != conn);
+                    }
                     if let Some(hold) = self.release(conn) {
                         log!("the hold {:032x} ended with its connection {conn}", hold.cut.token);
                     }
@@ -300,10 +331,14 @@ impl Committer {
                         Some(hold) => {
                             let intact = self.now < hold.until;
                             let (token, at) = (hold.cut.token, hold.cut.at);
-                            log!("the hold {token:032x} at {at} is released, intact={intact}: told of it were {:?} of {:?}", hold.told, hold.invited);
-                            (at, Ok(Reply::Released { intact, told: hold.told }))
+                            let invited = hold.invited.clone();
+                            let told = hold.told();
+                            log!("the hold {token:032x} at {at} is released, intact={intact}: told of it were {told:?} of {invited:?}");
+                            (at, Ok(Reply::Released { intact, told }))
                         }
-                        None => (0, Err(Refusal::Volume { errno: libc::EINVAL, why: "this connection holds no branch".into() })),
+                        // Only a connection that was given a hold asks so: its time ran out, and
+                        // another has held the branch since.
+                        None => (0, Ok(Reply::Released { intact: false, told: Vec::new() })),
                     };
                     let _ = answer.send(said);
                 }
@@ -364,10 +399,13 @@ impl Committer {
         self.holds.get(&branch).filter(|hold| self.now < hold.until)
     }
 
-    /// Ends the hold the connection `conn` asked for, and gives it.
+    /// Ends the hold the connection `conn` asked for, and gives it. The branch rests from then,
+    /// or from when the hold's time ran out.
     fn release(&mut self, conn: u64) -> Option<Hold> {
         let branch = *self.holds.iter().find(|(_, hold)| hold.conn == conn)?.0;
-        self.holds.remove(&branch)
+        let hold = self.holds.remove(&branch)?;
+        self.rests.insert(branch, self.now.min(hold.until) + REST);
+        Some(hold)
     }
 
     /// Holds still the branch the machine `who` is on. Which that is its daemon's connection
@@ -385,6 +423,11 @@ impl Committer {
         if self.in_force(branch).is_some() {
             return no(libc::EBUSY, "the branch is held already");
         }
+        let rests = self.holds.get(&branch).map(|hold| hold.until + REST).or(self.rests.get(&branch).copied());
+        if rests.is_some_and(|until| self.now < until) {
+            return no(libc::EBUSY, "the branch was held a moment ago: what waited is done first");
+        }
+        self.rests.remove(&branch);
         if self.holds.values().any(|hold| hold.conn == conn) {
             return no(libc::EINVAL, "this connection holds a branch already");
         }
@@ -406,7 +449,7 @@ impl Committer {
     /// this connection alone speak for the machine.
     fn attach(&mut self, store: &mut LogStore, greeting: Greeting) -> Result<Attached, Refusal> {
         let Greeting { conn, mark, who, session, seen, was, held } = greeting;
-        if [NAMED, FLEET, MEMBER].iter().any(|kind| who.id.starts_with(kind)) {
+        if who.id.is_empty() || [NAMED, FLEET, MEMBER].iter().any(|kind| who.id.starts_with(kind)) {
             return Err(Refusal::Unplaced(format!("{:?} is no machine's id", who.id)));
         }
         // The hello itself was held up, and a newer connection of its machine was quicker. Also
@@ -427,9 +470,8 @@ impl Committer {
         let now = self.now;
         let hold = self.holds.get_mut(&branch).filter(|hold| now < hold.until && hold.invited.contains(&who.id));
         let held = hold.map(|hold| {
-            if !hold.told.contains(&who.id) {
-                hold.told.push(who.id.clone());
-            }
+            hold.told.retain(|(machine, _)| *machine != who.id);
+            hold.told.push((who.id.clone(), conn));
             hold.cut
         });
         Ok(Attached { who, volume: self.volume, session, branch, origin, held })
@@ -541,6 +583,9 @@ impl Committer {
             universe.n = universe.n.checked_add(1)?;
         }
         let mark = Member { universe, parent: was.machine.clone(), machine: who.id.clone() }.key();
+        if was.machine.is_empty() {
+            return alone("its memory names no machine it was in".into());
+        }
         if mark.len() > MAX_KEY {
             return alone("the two machines' ids are too long for a key".into());
         }
@@ -758,7 +803,9 @@ mod tests {
         assert_eq!(volume.release(10).await, (2, Ok(Reply::Released { intact: true, told: ids(&["a", "b"]) })));
         // Then the same operation, under its number, is done: the refusal left nothing of it.
         assert!(matches!(commit(&volume, 6, 1, create("late")).await, (3, Ok(Reply::Committed { duplicate: false, .. }))));
-        assert!(matches!(volume.release(10).await.1, Err(Refusal::Volume { errno: libc::EINVAL, .. })));
+        assert_eq!(volume.release(10).await, (0, Ok(Reply::Released { intact: false, told: Vec::new() })));
+        // The branch rests after a hold: what waited is done before it is held again.
+        assert!(matches!(volume.hold(12, machine("b"), ids(&["b"]), 100).await.1, Err(Refusal::Volume { errno: libc::EBUSY, .. })));
         // And a hello is told of no cut.
         assert_eq!(attached(&volume, hello(8, "a", Some(a.session))).await.held, None);
     }
@@ -885,24 +932,37 @@ mod tests {
         assert_eq!(attached(&volume, hello(2, "a", Some(a.session))).await.held, None);
         assert_eq!(volume.release(10).await, (0, Ok(Reply::Released { intact: false, told: Vec::new() })));
 
-        // A hold whose time ran out and that nobody released is no hold: another can be asked for.
+        // A hold whose time ran out and that nobody released is no hold: once the branch has
+        // rested another can be asked for, and the first is told that it broke.
+        tokio::time::sleep(REST).await;
         held(&volume, 11, "a", &["a"], 60).await;
         tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(matches!(volume.hold(12, machine("a"), ids(&["a"]), 100).await.1, Err(Refusal::Volume { errno: libc::EBUSY, .. })));
+        tokio::time::sleep(REST).await;
         held(&volume, 12, "a", &["a"], 10_000).await;
+        assert_eq!(volume.release(11).await, (0, Ok(Reply::Released { intact: false, told: Vec::new() })));
         assert_eq!(commit(&volume, 2, 2, create("y")).await.1, Err(Refusal::Held));
+        // A daemon whose connection ended after it was told is told of no more: its memory may not have the cut.
+        assert_eq!(attached(&volume, hello(3, "a", Some(a.session))).await.held.map(|cut| cut.at), Some(1));
+        volume.gone(3).await;
         // Its connection ends, and the hold with it.
         volume.gone(12).await;
-        assert!(matches!(commit(&volume, 2, 2, create("y")).await, (2, Ok(_))));
+        attached(&volume, hello(6, "a", Some(a.session))).await;
+        assert!(matches!(commit(&volume, 6, 2, create("y")).await, (2, Ok(_))));
         // The longest hold is 20 s, whatever is asked for.
+        tokio::time::sleep(REST).await;
         held(&volume, 13, "a", &["a"], u32::MAX).await;
-        volume.release(13).await.1.unwrap();
+        attached(&volume, hello(7, "a", Some(a.session))).await;
+        attached(&volume, hello(8, "a", Some(a.session))).await;
+        volume.gone(7).await;
+        assert_eq!(volume.release(13).await, (2, Ok(Reply::Released { intact: true, told: ids(&["a"]) })));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn no_machine_has_an_id_that_reads_as_a_fleets_key() {
         let dir = Scratch::new("fleet-ids");
         let volume = open(&dir.0.join("log"));
-        for id in ["fleet:x", "member:x", "fleet:00000000000000000000000000000001:0"] {
+        for id in ["", "fleet:x", "member:x", "fleet:00000000000000000000000000000001:0"] {
             assert!(matches!(volume.hello(hello(1, id, None)).await.1, Err(Refusal::Unplaced(_))), "{id}");
         }
     }

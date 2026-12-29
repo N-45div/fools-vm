@@ -6,7 +6,7 @@
 use crate::clock;
 use crate::link::Link;
 use anyhow::{Context, Result};
-use fools_proto::wire::{Question, Reply};
+use fools_proto::wire::{Question, Reply, MAX_HOLD_MS};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::net::SocketAddr;
@@ -76,7 +76,10 @@ pub fn hold(path: &Path, log: &Path) -> Result<()> {
 /// ends with this process, whatever ends it.
 pub fn cut(host: SocketAddr, seconds: f64, file: &Path, machines: Vec<String>) -> Result<()> {
     const ANSWER: Duration = Duration::from_secs(5);
-    let for_ms = (seconds * 1000.0).clamp(0.0, f64::from(u32::MAX)) as u32;
+    // The host holds no longer than that, and waits for the release only a little longer.
+    let for_ms = (seconds * 1000.0).clamp(0.0, f64::from(MAX_HOLD_MS)) as u32;
+    anyhow::ensure!(for_ms > 0, "a hold of no time holds nothing: {seconds} seconds");
+    anyhow::ensure!(!file.exists(), "{} is there already, and would end the hold at once", file.display());
     let mut link = Link::open(host, None, ANSWER).with_context(|| format!("cannot reach the volume's host at {host}"))?;
     let word = match link.ask(0, Question::Knock, ANSWER, || true)?.body {
         Ok(Reply::Word(word)) => word,
