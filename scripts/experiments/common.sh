@@ -5,6 +5,9 @@ set -uo pipefail
 name=fools-x$$
 service=/virtax/services/fools-guest/bin/fools-guest
 hostlog=/var/lib/virtax/services/host/fools-host/log
+# The volume's log: where the service's config says, else beside the config as the service itself has it.
+volumelog=$(jq -r '.store // "store/volume.log"' "${hostlog%/log}/config.json" 2>/dev/null)
+case $volumelog in /*) ;; *) volumelog=${hostlog%/log}/${volumelog:-store/volume.log} ;; esac
 machines=() points=() disks=() net=
 
 say() { printf '\n== %s\n' "$*"; }

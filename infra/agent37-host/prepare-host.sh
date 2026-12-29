@@ -13,6 +13,7 @@
 #   3. The root filesystem is a small overlay; the instance's real disk is
 #      mounted at /root. virtax keeps its pool and state under /var/lib/virtax,
 #      so that folder is bound onto the real disk.
+#   5. Foolscap's volume has a folder of its own, outside its service's place.
 set -euo pipefail
 
 V=$(uname -r)
@@ -70,5 +71,29 @@ else
 fi
 grep -q ' /sys/fs/bpf ' /etc/fstab 2>/dev/null \
   || echo 'bpffs /sys/fs/bpf bpf rw,nosuid,nodev,noexec,relatime,mode=700 0 0' >> /etc/fstab
+
+# 5. A folder of its own for Foolscap's volume. From virtax 0.1.25 a host service
+#    can make no new file at the top of its own directory, so the volume's log
+#    cannot be made there; cluster.toml names this folder instead:
+#      config = { port = 7070, store = "/var/lib/fools-host/volume.log" }
+#    It is on the real disk like virtax's data, and owned by the user the worker
+#    runs the service as, which exists once `virtax-install up` has run with the
+#    service in cluster.toml: run this script once more after that.
+mkdir -p /root/fools-data /var/lib/fools-host
+if ! mountpoint -q /var/lib/fools-host; then
+  mount --bind /root/fools-data /var/lib/fools-host
+  echo "volume: bound /var/lib/fools-host onto /root/fools-data"
+else
+  echo "volume: already bound"
+fi
+grep -q ' /var/lib/fools-host ' /etc/fstab 2>/dev/null \
+  || echo '/root/fools-data /var/lib/fools-host none bind 0 0' >> /etc/fstab
+if id virtax-fools-host >/dev/null 2>&1; then
+  chown virtax-fools-host:virtax-fools-host /var/lib/fools-host
+  chmod 750 /var/lib/fools-host
+  echo "volume: /var/lib/fools-host is virtax-fools-host's"
+else
+  echo "volume: no user virtax-fools-host yet; run this again after virtax-install up"
+fi
 
 echo "ready: kernel $V, $(nproc) cpus, $(free -g | awk 'NR==2{print $2}') GiB memory"

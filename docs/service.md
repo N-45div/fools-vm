@@ -565,6 +565,18 @@ machine is on is in the log.
   itself: its 7 checks passed, and the log was opened with 436,873 commits. At that
   third change of image the log had opened with 428,772 commits and no torn end;
   its count just before was not written down.
+- **On virtax 0.1.25** (2026-12-29; upgraded from 0.1.23 through 0.1.24, no machine
+  running). The log opened with 441,639 commits after each of the two upgrades, the
+  count it had before the first. From 0.1.25 a host service can make no new file at
+  the top of its own directory, so a new volume's log cannot be made beside the
+  config, where it was. The volume now has a folder of its own, which the service's
+  `config` names (`store = "/var/lib/fools-host/volume.log"`); it is made on the
+  worker and given to the service's user, `virtax-fools-host`
+  (`infra/agent37-host/prepare-host.sh`). The log was copied there, compared byte
+  for byte, and opened with the same 441,639 commits. Then `9-fork` (47 checks),
+  `8-restart` (7) and `7-share` (12) were run once each and passed every check.
+  *Does not show:* a service started on 0.1.25 with no folder made for it, which
+  was not tried; the day-1 experiments 1 to 6, which were not run again on 0.1.25.
 - **A fork on a cluster** (`scripts/experiments/9-fork.sh`; virtax 0.1.23, one
   worker, 2026-12-28). A machine appends numbered lines to a file through one open
   handle and is captured and forked in the middle of that, while a third machine

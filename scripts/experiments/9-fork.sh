@@ -149,7 +149,7 @@ inside "$two" rm -r "$at"
 
 say "a copy of the volume's log, read again from its first byte"
 copy=$(mktemp -d)/volume.log
-cp "${hostlog%/log}/store/volume.log" "$copy" || die "no copy of the volume's log"
+cp "$volumelog" "$copy" || die "no copy of the volume's log"
 recount=$("/proc/$(serving)/exe" check "$copy" 2>&1); sound=$?
 grep -Ev '^branch [0-9]+ .*: tip [0-9]+, 0 of its own' <<<"$recount" | tail -n 16
 check "the recount finds the log sound" 0 "$sound"

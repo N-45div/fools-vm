@@ -22,7 +22,7 @@ cat <<TABLES
 name = "fools-host"
 at = "169.254.77.1"
 image = "$registry/fools/host:${tag[fools-host]}"
-config = { port = 7070 }
+config = { port = 7070, store = "/var/lib/fools-host/volume.log" }
 
 [[cluster.guest_services]]
 name = "fools-guest"
