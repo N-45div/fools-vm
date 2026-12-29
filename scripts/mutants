@@ -26,6 +26,8 @@
 #   sending `Job::Gone`): nobody can send on a connection that has ended, and the
 #   next hello of its machine replaces it. The committer not dropping one that is
 #   reported is planted below;
+# - the daemon ending its connection when its branch is held, and saying hello before it
+#   asks again: more hellos, and each is answered as the one before;
 # - `seen` raised before `was` is set when a hello is answered (`fn hello` of the
 #   daemon): both are written with the connection's lock held, a capture between
 #   them carries the thread through both before any hello is said, and no test
@@ -267,8 +269,8 @@ mutant volume-name-not-kept-in-the-log volume.rs \
     'let branch = BranchId::MAIN;'
 
 mutant machine-id-that-names-a-volume-accepted committer.rs \
-    'if who.id.starts_with(NAMED) {' \
-    'if false {'
+    'if who.id.is_empty() || [NAMED, FLEET, MEMBER].iter().any(|kind| who.id.starts_with(kind)) {' \
+    'if who.id.is_empty() || [FLEET, MEMBER].iter().any(|kind| who.id.starts_with(kind)) {'
 
 mutant same-session-given-twice committer.rs \
     'self.next = session.wrapping_add(1);' \
@@ -344,15 +346,15 @@ mutant word-compared-by-its-low-half server.rs \
 mutant unreadable-hello-refused-under-the-knocks-number server.rs \
     'Some(Err(why)) => return refuse(&mut stream, 0, Refusal::Protocol(why)).await,
     };
-    let Question::Hello' \
+    if let Question::Hold' \
     'Some(Err(why)) => return refuse(&mut stream, knock.n, Refusal::Protocol(why)).await,
     };
-    let Question::Hello'
+    if let Question::Hold'
 
 # Something else than a hello after a knock is refused as what the daemon may ask again.
 mutant no-hello-second-refused-as-unplaced server.rs \
-    'Refusal::Protocol("the second question is not a hello".into())' \
-    'Refusal::Unplaced("the second question is not a hello".into())'
+    'Refusal::Protocol("the second question is neither a hello nor a hold".into())' \
+    'Refusal::Unplaced("the second question is neither a hello nor a hold".into())'
 
 # The hole the knock closed, both halves at once: the word is given at once, any word is taken,
 # and the worker is asked when the hello is read. A hello a fork left behind as it was removed
@@ -371,13 +373,7 @@ mutant worker-asked-at-the-hello-and-any-word-taken server.rs \
         None => return Ok(format!("closed after its knock; its address is {}'\''s", who.id)),
         Some(Ok(ask)) => ask,
         Some(Err(why)) => return refuse(&mut stream, 0, Refusal::Protocol(why)).await,
-    };
-    let Question::Hello { word: given, session, seen, was } = hello.body else {
-        return refuse(&mut stream, hello.n, Refusal::Protocol("the second question is not a hello".into())).await;
-    };
-    if given != word {
-        return refuse(&mut stream, hello.n, Refusal::Protocol("the hello does not give back the word its knock was answered with".into())).await;
-    }' \
+    };' \
     '    let word = random()?;
     send(&mut stream, Answer { n: knock.n, seq: 0, body: Ok(Reply::Word(word)) }).await?;
     let hello = match next(&mut stream, PROMPT).await? {
@@ -385,10 +381,10 @@ mutant worker-asked-at-the-hello-and-any-word-taken server.rs \
         Some(Ok(ask)) => ask,
         Some(Err(why)) => return refuse(&mut stream, 0, Refusal::Protocol(why)).await,
     };
-    let Question::Hello { word: given, session, seen, was } = hello.body else {
-        return refuse(&mut stream, hello.n, Refusal::Protocol("the second question is not a hello".into())).await;
+    let word = match &hello.body {
+        Question::Hello { word: given, .. } | Question::Hold { word: given, .. } => *given,
+        _ => word,
     };
-    let _ = (given, word);
     let who = match timeout(WHO, worker.who_is(peer.ip())).await {
         Ok(Ok(who)) => who,
         Ok(Err(why)) => return refuse(&mut stream, hello.n, Refusal::Unplaced(why.chars().take(MAX_TEXT / 4).collect())).await,
@@ -413,7 +409,7 @@ mutant spent-word-taken-on-another-connection server.rs \
 
 # A second knock is answered with the word again.
 mutant second-knock-answered-with-its-word server.rs \
-    '    let Question::Hello { word: given, session, seen, was } = hello.body else {' \
+    '    let Question::Hello { word: given, session, seen, was, held } = hello.body else {' \
     '    let hello = if hello.body == Question::Knock {
         send(&mut stream, Answer { n: hello.n, seq: 0, body: Ok(Reply::Word(word)) }).await?;
         match next(&mut stream, PROMPT).await? {
@@ -423,7 +419,7 @@ mutant second-knock-answered-with-its-word server.rs \
     } else {
         hello
     };
-    let Question::Hello { word: given, session, seen, was } = hello.body else {'
+    let Question::Hello { word: given, session, seen, was, held } = hello.body else {'
 
 # A caller that knocked, or did not even knock, is waited for as long as one that said hello may
 # be silent: an hour. A machine that is removed leaves such connections.
@@ -765,14 +761,14 @@ mutant copy-takes-the-answer-to-a-hello client.rs \
 # A hello worded anew after a look at the page, in what it says its memory was told: a copy made between the
 # word and the hello says its parent's word with no `was`, and the host puts the parent, a fork, on the main branch.
 mutant hello-says-no-was-once-the-page-has-changed client.rs \
-    'let was = locked(&self.own).was.clone();' \
-    'let was = if (self.sequence)() == sequence { locked(&self.own).was.clone() } else { None };'
+    '(own.was.clone(), own.held)' \
+    '(if (self.sequence)() == sequence { own.was.clone() } else { None }, own.held)'
 
 # The same in what it says its memory has seen: the parent's branch is cut at the volume's beginning.
 mutant hello-says-nothing-seen-once-the-page-has-changed client.rs \
-    'let hello = Question::Hello { word, session, seen: self.seen(), was };' \
+    'let hello = Question::Hello { word, session, seen: self.seen(), was, held };' \
     'let seen = if (self.sequence)() == sequence { self.seen() } else { 0 };
-        let hello = Question::Hello { word, session, seen, was };'
+        let hello = Question::Hello { word, session, seen, was, held };'
 
 # What a hello was answered kept under the sequence of the moment it is kept, not the one it was said under.
 mutant hello-kept-under-the-sequence-of-the-moment client.rs \
@@ -788,6 +784,7 @@ mutant refusal-without-a-number-asked-again link.rs \
 
 mutant new-counter-for-each-try client.rs \
     'loop {
+            let begun = Instant::now();
             let tried = self.once(&mut locked(&self.link), &question, &mut sent_in);' \
     'let (mut question, mut first) = (question, true);
         loop {
@@ -795,6 +792,7 @@ mutant new-counter-for-each-try client.rs \
                 *counter = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
             }
             first = false;
+            let begun = Instant::now();
             let tried = self.once(&mut locked(&self.link), &question, &mut sent_in);'
 
 mutant sent-operation-moved-to-a-new-session client.rs \
@@ -816,18 +814,22 @@ mutant session-kept-when-the-memory-is-carried-on client.rs \
     '.filter(|_| true)'
 
 mutant seen-raised-after-the-answer-is-out client.rs \
-    'self.seen.fetch_max(answer.seq, Ordering::Relaxed);
+    'body => {
+                self.seen.fetch_max(answer.seq, Ordering::Relaxed);
                 *kept' \
-    '// This one only when the next one comes.
+    'body => {
+                // This one only when the next one comes.
                 static LATE: Mutex<std::collections::BTreeMap<u128, Seq>> = Mutex::new(std::collections::BTreeMap::new());
                 let late = locked(&LATE).insert(open.session, answer.seq);
                 self.seen.fetch_max(late.unwrap_or(0), Ordering::Relaxed);
                 *kept'
 
 mutant seen-not-raised-by-a-commit client.rs \
-    'self.seen.fetch_max(answer.seq, Ordering::Relaxed);
+    'body => {
+                self.seen.fetch_max(answer.seq, Ordering::Relaxed);
                 *kept' \
-    'if !matches!(body, Ok(Reply::Committed { .. })) {
+    'body => {
+                if !matches!(body, Ok(Reply::Committed { .. })) {
                     self.seen.fetch_max(answer.seq, Ordering::Relaxed);
                 }
                 *kept'
@@ -969,8 +971,84 @@ mutant older-version-taken-for-a-knock codec.rs \
     'if version > VERSION {'
 
 mutant version-not-raised wire.rs \
-    'pub const VERSION: u16 = 4;' \
-    'pub const VERSION: u16 = 3;'
+    'pub const VERSION: u16 = 5;' \
+    'pub const VERSION: u16 = 4;'
+
+# ---- the fleet fork ----
+
+suite=service crate=fools-host
+
+# A copy is put with the fleet whatever its memory has seen: one that has seen less does again
+# what the universe already has, one that has seen more knows what it has not.
+mutant fleet-joined-whatever-was-seen committer.rs \
+    'if held.at != cut.seq {' \
+    'if false {'
+
+# Two copies of one memory in one universe: both go on from the same operation numbers.
+mutant two-copies-of-one-memory-in-a-universe committer.rs \
+    'while self.taken.contains(&(universe, was.machine.clone())) {' \
+    'while false {'
+
+mutant commit-done-on-a-held-branch committer.rs \
+    'if let Some(hold) = self.in_force(branch) {' \
+    'if let Some(hold) = self.in_force(branch).filter(|_| false) {'
+
+# A hold is taken in the round of the operations let in before it: its cut is before them.
+mutant hold-inside-a-round committer.rs \
+    'next.must_follow(&round) || next.begins_a_round()' \
+    'next.must_follow(&round)'
+
+mutant bystander-told-the-cut committer.rs \
+    'now < hold.until && hold.invited.contains(&who.id)' \
+    'now < hold.until'
+
+mutant hold-outlives-its-connection committer.rs \
+    'if let Some(hold) = self.release(conn) {' \
+    'if let Some(hold) = None::<Hold> {'
+
+mutant hold-never-runs-out committer.rs \
+    'self.holds.get(&branch).filter(|hold| self.now < hold.until)' \
+    'self.holds.get(&branch)'
+
+mutant release-says-intact-whatever-the-time committer.rs \
+    'let intact = self.now < hold.until;' \
+    'let intact = hold.until > hold.until - REST;'
+
+mutant told-though-its-connection-ended committer.rs \
+    'hold.told.retain(|(_, told)| *told != conn);' \
+    'hold.told.retain(|_| true);'
+
+mutant no-rest-after-a-hold committer.rs \
+    'if rests.is_some_and(|until| self.now < until) {' \
+    'if rests.is_some_and(|_| false) {'
+
+# What the log says of fleets is not read when the service starts.
+mutant members-slots-forgotten-at-the-start committer.rs \
+    'taken.insert((universe, parent));' \
+    'let _ = parent;'
+
+mutant members-places-forgotten-at-the-start committer.rs \
+    'machines.insert(machine, *place);' \
+    'let _ = machine;'
+
+# The universe is cut where its branch stands now, not where it was held.
+mutant universe-cut-at-the-tip committer.rs \
+    'None => match store.branch(cut.branch, cut.seq, &universe.key()) {' \
+    'None => match store.branch(cut.branch, tip(store, cut.branch), &universe.key()) {'
+
+crate=fools-guest
+
+mutant cut-not-said-in-the-hello client.rs \
+    '(own.was.clone(), own.held)' \
+    '(own.was.clone(), own.held.filter(|_| false))'
+
+mutant cut-not-kept-from-the-hello client.rs \
+    'own.held = attached.held;' \
+    'own.held = None;'
+
+mutant cut-not-forgotten client.rs \
+    'locked(&self.own).held = None;' \
+    'let _ = &self.own;'
 
 # ---- running them ----
 

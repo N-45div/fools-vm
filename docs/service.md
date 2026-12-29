@@ -24,9 +24,10 @@ from then on neither sees what the other does.
 
 ## The protocol
 
-TCP, port 7070, version 4. A message is its length (`u32`) and a payload of at most
+TCP, port 7070, version 5. A message is its length (`u32`) and a payload of at most
 1 MiB of data and 4 KiB of the rest. The daemon asks, the host answers, one question
-at a time on a connection. The first question is a knock, the second a hello.
+at a time on a connection. The first question is a knock, the second a hello, or
+a hold on a connection that is for nothing else.
 
 | Question | Answer |
 |---|---|
@@ -36,6 +37,8 @@ at a time on a connection. The first question is a knock, the second a hello.
 | `Readdir`: directory, where to go on | A page of entries, all pages of one version |
 | `Read`: file, offset, size | Bytes |
 | `Commit`: number, operation | What it returned, whether it was done before |
+| `Hold`: the word, the machines to be captured, for how long | A token, the branch, and as the answer's version the cut |
+| `Release` | Whether the hold was intact, and which machines were told of the cut |
 
 - Every question carries the **mark** of the memory it was asked in: the comeback
   page's `sequence`, which rises when a machine is forked or woken.
@@ -48,7 +51,9 @@ at a time on a connection. The first question is a knock, the second a hello.
 - A refusal by the volume ("no such file") is an answer. Any other refusal ends the
   connection: `Fenced`, `MarkChanged`, `Unplaced` (the worker does not know the
   caller), `Stranded` (the volume cannot place this memory), `Collision` (the
-  operation's number was used for another one), `Protocol`.
+  operation's number was used for another one), `Protocol`. One more is an answer
+  too: `Held`, to a commit on a branch that is held still. Nothing of the operation
+  is kept, and the daemon asks again on the same connection, see "Fleets".
 - A message that cannot be read is refused and the connection closed. So is a
   knock of another version of the protocol. Such a refusal names no question, and
   the daemon takes it for the answer: its programs get `EIO` at once, not after 30 s.
@@ -213,6 +218,65 @@ like any memory it is given a session of its own.
 A fork would go on as its parent, on its parent's branch and in its session. So the
 daemon does not mount where it cannot read the page, and says why. The tests give it
 a file of the page's layout in its place (`FOOLS_PAGE`).
+
+## Fleets
+
+virtax captures one machine at a time. Machines that work together on one volume, an
+agent and the workers it started, say, are forked one after the other, and each copy
+would get a branch of its own: no copy would see another's files. A fleet fork puts
+the copies on **one** new branch, cut at **one** version.
+
+1. A program in any machine of the branch runs `fools-guest cut HOST SECONDS FILE
+   MACHINE...`. On a connection of its own it asks the host to **hold** the branch its
+   machine is on, for the captures of the machines named. The answer is a token and
+   the cut: the version the branch stands at. From then on a commit on that branch is
+   answered `Held`; reads and hellos go on. A daemon that is told `Held` keeps its
+   connection, lets go of it for 25 ms so that a hook's hello gets in, and asks again.
+2. Each machine is captured. The hook before a capture says hello, as it always did,
+   and for a machine the hold names the answer carries the cut. The daemon keeps it
+   beside `was`. The answer's version is the cut's, since nothing is committed on a
+   held branch: that is what this memory has `seen` when it is copied.
+3. The program makes FILE, or SECONDS pass (20 at most), and the hold is released.
+   The answer says whether it was **intact**, that is released before its time ran out,
+   and which machines were **told**. If the hold was not intact, or a machine is
+   missing from that list, the captures are not one cut, and are made again.
+4. The points are started. A copy's first hello says the cut. If the copy has seen
+   exactly the cut's version, the host puts it in a **universe** of that fleet: a branch
+   with the key `fleet:TOKEN:N`, cut from the held branch at the cut. Otherwise it gets
+   a branch of its own, like any fork.
+
+**Three things do three jobs.** That every copy in a universe has *seen the cut's
+version, no more and no less*, is what makes it right to put them together. A copy
+that has seen less may be the cause of something the universe already has, and
+would do it again; one that has seen more knows what the universe has not. The
+*token* says which captures were meant as one fleet: two machines that happen to be
+captured at one version are not put together. The *hold* is what makes it likely that
+all of them see one version. If it fails, a fleet is **split**, with some copy alone
+on a branch of its own. Nothing puts a copy on a branch that its memory contradicts.
+
+**One copy of each memory in a universe.** The points of a fleet can be started more
+than once. Two copies of one machine's memory go on from the same operation numbers
+and must not share a branch, so a universe takes one copy of each machine at most:
+the second start of the points makes the universe `fleet:TOKEN:1`, with the second
+copies together in it. Which machine is in which universe is in the log, as an empty
+branch with the key `member:TOKEN:N:...` for each, and is read when the service
+starts. The hold itself is in memory alone: a host that ends during a hold has ended
+the hold, and what the copies say is all it takes to place them afterwards.
+
+**An operation under way at a capture** is done once in the universe and once on the
+branch the machine stays on, as for a single fork: the copy sends it again under the
+number it had, and each branch has the record once.
+
+**A hold harms little.** It ends with its connection, so with the program that asked
+for it, and after 20 s whatever was asked for. A branch rests for a second after a
+hold before it can be held again, so what waited is done. The daemon waits through a
+hold without taking that time from its patience with a silent host, for 60 s by the
+clock at most.
+
+`fools-host tree LOG` prints the branches of a log as a tree, with each fleet's
+universes and members. The recount holds the list of branches to the rules above:
+a universe that is cut where another of its fleet is not, a member of no universe,
+two members of one universe that are copies of one memory.
 
 ## Two operations under one number
 
@@ -395,6 +459,19 @@ machine is on is in the log.
   daemon crashes before its first hello was answered, or if its parent's daemon had
   never had an answer. In both cases nothing in it says what it is a fork of. If its
   parent was itself on a fork's branch, the main branch is a history it never had.
+- **A fleet's copies together, whatever happens.** A fleet is split, and says so in
+  the host's log, if a hold runs out before the last capture, if the host is started
+  again between the hold and a capture, or if a copy's daemon crashes before its first
+  hello. The release tells of the first two. A copy that is alone is on a branch of
+  its own, cut at what it had seen, as any fork.
+- **What the machines of a fleet told each other outside the volume.** The cut is of
+  the volume. A message one machine sent another over the network, between their
+  captures, is in one memory and not in the other.
+- **A program that holds a branch for no reason.** Any program in a machine can hold
+  the branch its machine is on, for 20 s out of every 21. The machines of one volume
+  trust each other, as they do with every file in it.
+- **A machine that was not named in a hold.** It is not told the cut, and a copy of it
+  made during the hold gets a branch of its own.
 - **A second start from one point that is alone.** It goes on on the branch the first
   start made and finds there what the first did after the cut, which its memory does
   not know. Nothing is answered wrongly, see above. Tried in one process only: we
@@ -528,7 +605,8 @@ machine is on is in the log.
   parent's tip, or goes on past the tip it tells, ends nothing: the recount ends,
   and takes none of it. *Does not show:* that it finds what nobody thought of; the
   oracle shares the rule's words with the recount, though not its code.
-- **Planted bugs** (`scripts/mutants service`). 145 known mistakes put into a copy of
+- **Planted bugs** (`scripts/mutants service`). 145 known mistakes before the fleet
+  fork, 161 with it, see below; of the 145, put into a copy of
   the host, the recount, the daemon or the messages, one at a time: 41, 62, 30 and
   12. 49 of them came out of the attacks on the handshake and the recount: bugs
   that passed every test there was, and the faults the fixes were for. *Shows:* the
@@ -541,6 +619,32 @@ machine is on is in the log.
   list, nor all 145 caught in one run on one machine. Two of the service's are left
   off it because no test could tell them from the original; the script says which,
   and why.
+- **The fleet fork** (2026-12-29, protocol 5). *In one process:* six tests of the
+  committer and seven through the daemon's own client (`crates/fools-guest/tests/
+  fleet.rs`): operations wait through a hold and are done once after it; only the
+  machines named are told the cut; the copies of two machines share one branch cut
+  where it was held, see each other and not the main branch; a second start is a
+  second universe; an append under way at the capture is done once in each; a copy
+  that has seen more or less than the cut, was told nothing, or forgot it, is alone;
+  a hold ends by itself and with its connection; a host started again finds every
+  member. 16 planted bugs in this code were added to the list, which the tests above
+  catch 16 of 16; 11 older ones whose text the change had moved were run again and
+  caught. One more was planted and taken off, because it is no bug: see the script.
+  *On the cluster* (`scripts/experiments/10-fleet.sh`, virtax 0.1.25, one worker):
+  two machines append numbered lines without rest, each line saying how long the
+  other's file was; a third holds their branch; both are captured (about 250 ms
+  each, the hold 0.5 to 0.7 s in all) and the points started twice. 42 checks, all
+  passed in the two runs made after the fault below was mended: each pair of copies
+  on one branch cut at the held version, each file whole there and on the main
+  branch, copies seeing each other's files grow, the control with no hold giving two
+  branches cut 9 versions apart, the host killed and all four writers going on, the
+  recount sound and the tree showing two universes of two members. **The first runs
+  failed,** and showed a fault no test in one process had: the hook after a start
+  forgot the cut before the copy's first hello said it. Two readers found the same
+  by reading. `9-fork`, `8-restart` and `7-share` passed again with these images (47,
+  7, 12). *Does not show:* a fleet of more than two, a hold that runs out on the
+  cluster, a host killed during a hold on the cluster, more than one worker; the
+  second and third are tried in one process only.
 - **On a cluster** (`scripts/experiments/7-share.sh`, `8-restart.sh`; virtax 0.1.22,
   one worker, run once each on 2026-12-27). *Shows:* two machines share files both
   ways through a shell: create, append, rename, truncate, remove, a 20 MB file from

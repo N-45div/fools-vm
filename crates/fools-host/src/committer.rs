@@ -956,6 +956,12 @@ mod tests {
         attached(&volume, hello(8, "a", Some(a.session))).await;
         volume.gone(7).await;
         assert_eq!(volume.release(13).await, (2, Ok(Reply::Released { intact: true, told: ids(&["a"]) })));
+        // And one whose only connection that was told has ended is told of no more.
+        tokio::time::sleep(REST).await;
+        held(&volume, 14, "a", &["a"], 10_000).await;
+        assert!(attached(&volume, hello(15, "a", Some(a.session))).await.held.is_some());
+        volume.gone(15).await;
+        assert_eq!(volume.release(14).await, (2, Ok(Reply::Released { intact: true, told: Vec::new() })));
     }
 
     #[tokio::test(flavor = "multi_thread")]

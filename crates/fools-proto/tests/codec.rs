@@ -263,4 +263,8 @@ fn a_knock_of_an_older_version_says_so() {
     // Its hello as it went on: no session, seen 0, no `was`.
     older.extend_from_slice(&[0; 10]);
     assert_eq!(Ask::decode(older.into()), Err(WireError::Version(VERSION - 1)));
+    // The version before holds and cuts, by its number: a daemon of it would not say a cut it was told.
+    let mut four = payload(Ask { n: 1, mark: 0, body: Question::Knock }.encode().unwrap()).to_vec();
+    four[25..27].copy_from_slice(&4u16.to_le_bytes());
+    assert_eq!(Ask::decode(four.into()), Err(WireError::Version(4)));
 }
