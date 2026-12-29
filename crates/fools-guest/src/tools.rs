@@ -1,13 +1,19 @@
 //! Programs the experiments run inside a machine, where busybox has nothing that
-//! would do: `hold` keeps a file open and in use, `bench` times reads.
+//! would do: `hold` keeps a file open and in use, `bench` times reads. And one that
+//! is no experiment's alone: `cut` holds the machine's branch of the volume still
+//! while a fleet of machines is captured.
 
 use crate::clock;
+use crate::link::Link;
 use anyhow::{Context, Result};
+use fools_proto::wire::{Question, Reply};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::net::SocketAddr;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::time::Duration;
+use std::time::Instant;
 
 /// A pause between two rounds worth a line.
 const GAP: u64 = 5_000_000;
@@ -57,6 +63,36 @@ pub fn hold(path: &Path, log: &Path) -> Result<()> {
         before = mono;
         std::thread::sleep(Duration::from_millis(1));
     }
+    Ok(())
+}
+
+/// Holds still the branch this machine is on, for the captures of `machines`, until `file`
+/// is there or `seconds` have passed, then releases it. Says what the host said to each: first
+/// `held token=T branch=B at=V`, then `released intact=I told=M,M,...`. The captures are
+/// one cut if the hold was intact and every machine was told; whoever starts the points
+/// looks at that first, and captures again if not.
+///
+/// Speaks to the host itself, on a connection of its own beside the daemon's: so the hold
+/// ends with this process, whatever ends it.
+pub fn cut(host: SocketAddr, seconds: f64, file: &Path, machines: Vec<String>) -> Result<()> {
+    const ANSWER: Duration = Duration::from_secs(5);
+    let for_ms = (seconds * 1000.0).clamp(0.0, f64::from(u32::MAX)) as u32;
+    let mut link = Link::open(host, None, ANSWER).with_context(|| format!("cannot reach the volume's host at {host}"))?;
+    let word = match link.ask(0, Question::Knock, ANSWER, || true)?.body {
+        Ok(Reply::Word(word)) => word,
+        other => anyhow::bail!("the knock was answered {other:?}"),
+    };
+    let begun = Instant::now();
+    let answer = link.ask(0, Question::Hold { word, machines, for_ms }, ANSWER, || true)?;
+    let Ok(Reply::Held { token, branch }) = answer.body else { anyhow::bail!("the hold was answered {:?}", answer.body) };
+    println!("held token={token:032x} branch={} at={}", branch.0, answer.seq);
+    std::io::stdout().flush()?;
+    while !file.exists() && begun.elapsed() < Duration::from_millis(for_ms.into()) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let answer = link.ask(0, Question::Release, ANSWER, || true)?;
+    let Ok(Reply::Released { intact, told }) = answer.body else { anyhow::bail!("the release was answered {:?}", answer.body) };
+    println!("released intact={intact} told={} after={}ms", told.join(","), begun.elapsed().as_millis());
     Ok(())
 }
 

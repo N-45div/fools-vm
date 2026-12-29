@@ -8,7 +8,8 @@ use std::path::Path;
 
 const USAGE: &str = "usage: fools-guest serve SOCKET
        fools-guest hold FILE LOG
-       fools-guest bench FILE COUNT";
+       fools-guest bench FILE COUNT
+       fools-guest cut HOST:PORT SECONDS FILE MACHINE...";
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -22,6 +23,10 @@ fn main() -> Result<()> {
         ["bench", file, count] => {
             println!("{}", tools::bench(Path::new(file), count.parse().context(USAGE)?)?);
             Ok(())
+        }
+        ["cut", host, seconds, file, ref machines @ ..] if !machines.is_empty() => {
+            let machines = machines.iter().map(|machine| machine.to_string()).collect();
+            tools::cut(host.parse().context(USAGE)?, seconds.parse().context(USAGE)?, Path::new(file), machines)
         }
         _ => anyhow::bail!(USAGE),
     }
