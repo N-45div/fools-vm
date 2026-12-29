@@ -681,6 +681,15 @@ machine is on is in the log.
   `8-restart` (7) and `7-share` (12) were run once each and passed every check.
   *Does not show:* a service started on 0.1.25 with no folder made for it, which
   was not tried; the day-1 experiments 1 to 6, which were not run again on 0.1.25.
+- **On virtax 0.1.26** (upgraded in place from 0.1.25 on 2026-12-29, the cluster
+  empty). The service opened its log with the 594,491 commits it had. With the
+  images of protocol 5, run once each right after: `10-fleet` 42 of 42, `9-fork` 47
+  of 47, `8-restart` 7 of 7, `7-share` 12 of 12. The two captures under the hold took
+  1.4 and 0.8 s, the first after the upgrade, where they took about 0.25 s on
+  0.1.25, and the hold 2.3 s in all; the two after it 0.7 and 0.5 s. *Does not show:*
+  why they were slower, the cluster once its rules were raised to 14 an hour later,
+  or the volume in the `data` directory 0.1.26 gives a host service: it is still
+  where 0.1.25 had it put.
 - **A fork on a cluster** (`scripts/experiments/9-fork.sh`; virtax 0.1.23, one
   worker, 2026-12-28). A machine appends numbered lines to a file through one open
   handle and is captured and forked in the middle of that, while a third machine
