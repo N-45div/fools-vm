@@ -45,9 +45,9 @@
 //! gets through. That hello is answered with the cut, which this memory keeps
 //! beside what it was and says back in its next hello: a copy made now is put
 //! with the copies of the fleet's other machines if it has seen exactly the
-//! cut's version. Every hook forgets the cut before it asks, so a memory says
-//! only a cut that the hello of the last hook before its capture was told, or a
-//! later hello; never one of an earlier capture.
+//! cut's version. The hook before a capture forgets the cut before it asks, so a
+//! memory says only a cut that the hello of the last such hook before its capture
+//! was told, or a later hello; never one of an earlier capture.
 
 use crate::events::Events;
 use crate::link::Link;
@@ -289,8 +289,8 @@ impl Client {
         locked(&self.own).held
     }
 
-    /// Forgets the cut. For the beginning of every hook: what the hello of an earlier
-    /// capture's hook was told is not said by a copy made at a later one, should the
+    /// Forgets the cut. For the beginning of the hook before a capture: what the hello of an
+    /// earlier capture's hook was told is not said by a copy made at a later one, should the
     /// later hook's own hello fail.
     pub fn forget_held(&self) {
         locked(&self.own).held = None;

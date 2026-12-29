@@ -85,8 +85,10 @@ impl Guest for Service {
         let what = if moment == Hook::BeforeCapture { "who-before-capture" } else { "who-in-hook" };
         let state = Arc::clone(&self.state);
         let asked = tokio::task::spawn_blocking(move || {
-            // A cut is said by a copy only if this hook's hello, or a later one, was told it.
-            if let Some(client) = state.client() {
+            // Before a capture: a copy says a cut only if this hook's hello, or a later one, was
+            // told it. Not in the hooks after a start: there the copy's first hello is still to
+            // come, and it is that hello which says the cut.
+            if let Some(client) = state.client().filter(|_| moment == Hook::BeforeCapture) {
                 client.forget_held();
             }
             let said = state.client().map_or_else(|| "not configured".into(), |client| who_now(client));
