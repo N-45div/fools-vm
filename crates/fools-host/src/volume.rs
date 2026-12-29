@@ -16,7 +16,7 @@ use crate::committer::{Committer, Greeting, Job, Said};
 use crate::log::log;
 use fools_proto::codec::ENTRY;
 use fools_proto::errno::errno;
-use fools_proto::wire::{Fill, Question, Refusal, Reply, MAX_DATA};
+use fools_proto::wire::{Fill, Question, Refusal, Reply, Who, MAX_DATA};
 use fools_store::{BranchId, Error, LogStore, Op, Recovery, Seq, Store, Version};
 use std::fs::File;
 use std::io::{self, Read};
@@ -124,6 +124,17 @@ impl Volume {
         self.job(|answer| Job::Commit { conn, counter, op, fill, answer }).await
     }
 
+    /// Holds still the branch of the machine `who`, for the captures of `machines`, until the
+    /// connection `conn` releases it or ends, or `for_ms` have passed.
+    pub async fn hold(&self, conn: u64, who: Who, machines: Vec<String>, for_ms: u32) -> Said {
+        self.job(|answer| Job::Hold { conn, who, machines, for_ms, answer }).await
+    }
+
+    /// Ends the hold the connection `conn` asked for.
+    pub async fn release(&self, conn: u64) -> Said {
+        self.job(|answer| Job::Release { conn, answer }).await
+    }
+
     /// The connection `conn` has ended.
     pub async fn gone(&self, conn: u64) {
         let _ = self.jobs.send(Job::Gone { conn }).await;
@@ -156,7 +167,9 @@ impl Volume {
                 // Of the first page's version, which the caller has seen: not the tip.
                 return (seq, page(&*store, Version { branch, seq }, ino, Some(&name)).map_err(|error| refused(&error)));
             }
-            Question::Knock | Question::Hello { .. } | Question::Commit { .. } => Err(Error::InvalidArgument("not a read")),
+            Question::Knock | Question::Hello { .. } | Question::Commit { .. } | Question::Hold { .. } | Question::Release => {
+                Err(Error::InvalidArgument("not a read"))
+            }
         };
         (seq, reply.map_err(|error| refused(&error)))
     }

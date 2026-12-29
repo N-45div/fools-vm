@@ -113,6 +113,8 @@ fn volume(client: &Client) -> Value {
         // Where a fork's branch was cut; null on the main branch.
         "origin": origin.map(|origin| json!({ "branch": origin.branch.0, "version": origin.seq })),
         "refused": refused.as_ref().map(|refusal| format!("{refusal:?}")),
+        // The cut this memory would say in a hello now: its machine is one of a fleet being captured.
+        "held": client.held().map(|cut| json!({ "token": format!("{:032x}", cut.token), "version": cut.at })),
     })
 }
 

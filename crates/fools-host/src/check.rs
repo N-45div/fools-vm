@@ -396,6 +396,10 @@ pub fn check(store: &impl Store) -> Result<Report> {
     if branches.is_empty() {
         report.faults.push("the store tells no branch at all, and every volume has its main one".into());
     }
+    // What the list of branches says of fleets: see `tree::faults`.
+    for (branch, fault) in crate::tree::faults(&branches) {
+        report.faults.push(format!("branch {}: {fault}", branch.0));
+    }
     Ok(report)
 }
 

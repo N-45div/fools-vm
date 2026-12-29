@@ -53,7 +53,7 @@ impl Raw {
     /// Knocks and says hello with the word it was given.
     pub fn say(&mut self, mark: u64, session: Option<u128>, seen: Seq, was: Option<Was>) -> Result<Reply, Refusal> {
         let word = self.knock(mark)?;
-        self.ask(mark, Question::Hello { word, session, seen, was }).unwrap().body
+        self.ask(mark, Question::Hello { word, session, seen, was, held: None }).unwrap().body
     }
 
     /// As a daemon that was never told anything but its session.

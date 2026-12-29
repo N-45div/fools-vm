@@ -6,7 +6,7 @@
 //! against the bytes that are there before anything is taken, a payload must be
 //! used up to its last byte, and whatever is wrong is a [`WireError`].
 
-use crate::wire::{Answer, Ask, Attached, Fill, Question, Refusal, Reply, Was, Who, MAX_DATA, MAX_FRAME, MAX_TEXT, VERSION};
+use crate::wire::{Answer, Ask, Attached, Cut, Fill, Question, Refusal, Reply, Was, Who, MAX_DATA, MAX_FLEET, MAX_FRAME, MAX_TEXT, VERSION};
 use fools_store::{Attr, BranchId, Bytes, DirEntry, FileKind, Op, OpResult, Version, MAX_NAME};
 use std::fmt;
 
@@ -79,7 +79,7 @@ impl Ask {
                 out.0.extend_from_slice(&MAGIC);
                 out.0.extend_from_slice(&VERSION.to_le_bytes());
             }
-            Question::Hello { word, session, seen, was } => {
+            Question::Hello { word, session, seen, was, held } => {
                 out.u8(6);
                 out.u128(*word);
                 out.option(*session, |out, session| {
@@ -94,7 +94,15 @@ impl Ask {
                     out.u64(was.mark);
                     Ok(())
                 })?;
+                out.cut(*held)?;
             }
+            Question::Hold { word, machines, for_ms } => {
+                out.u8(7);
+                out.u128(*word);
+                out.u32(*for_ms);
+                out.texts(machines)?;
+            }
+            Question::Release => out.u8(8),
             Question::Lookup { parent, name } => {
                 out.u8(1);
                 out.u64(*parent);
@@ -153,8 +161,11 @@ impl Ask {
                     seen: from.u64()?,
                     was: from
                         .option(|from| Ok(Was { volume: from.u128()?, machine: from.text()?, branch: BranchId(from.u64()?), mark: from.u64()? }))?,
+                    held: from.cut()?,
                 }
             }
+            7 => Question::Hold { word: from.u128()?, for_ms: from.u32()?, machines: from.texts()? },
+            8 => Question::Release,
             1 => Question::Lookup { parent: from.u64()?, name: from.name()? },
             2 => Question::Getattr { ino: from.u64()? },
             3 => Question::Readdir { ino: from.u64()?, after: from.option(|from| Ok((from.u64()?, from.name()?)))? },
@@ -178,7 +189,7 @@ impl Answer {
         out.u64(self.n);
         out.u64(self.seq);
         match &self.body {
-            Ok(Reply::Hello(Attached { who, volume, session, branch, origin })) => {
+            Ok(Reply::Hello(Attached { who, volume, session, branch, origin, held })) => {
                 out.u8(0);
                 out.who(who)?;
                 out.u128(*volume);
@@ -189,6 +200,7 @@ impl Answer {
                     out.u64(origin.seq);
                     Ok(())
                 })?;
+                out.cut(*held)?;
             }
             Ok(Reply::Attr(attr)) => {
                 out.u8(1);
@@ -251,6 +263,17 @@ impl Answer {
                 out.u8(12);
                 out.u128(*word);
             }
+            Ok(Reply::Held { token, branch }) => {
+                out.u8(13);
+                out.u128(*token);
+                out.u64(branch.0);
+            }
+            Ok(Reply::Released { intact, told }) => {
+                out.u8(14);
+                out.bool(*intact);
+                out.texts(told)?;
+            }
+            Err(Refusal::Held) => out.u8(15),
         }
         out.frame()
     }
@@ -266,6 +289,7 @@ impl Answer {
                 session: from.u128()?,
                 branch: BranchId(from.u64()?),
                 origin: from.option(|from| Ok(Version { branch: BranchId(from.u64()?), seq: from.u64()? }))?,
+                held: from.cut()?,
             })),
             1 => Ok(Reply::Attr(from.attr()?)),
             2 => {
@@ -296,6 +320,9 @@ impl Answer {
             10 => Err(Refusal::Protocol(from.text()?)),
             11 => Err(Refusal::Collision),
             12 => Ok(Reply::Word(from.u128()?)),
+            13 => Ok(Reply::Held { token: from.u128()?, branch: BranchId(from.u64()?) }),
+            14 => Ok(Reply::Released { intact: from.bool()?, told: from.texts()? }),
+            15 => Err(Refusal::Held),
             _ => return Err(WireError::Unknown),
         };
         from.end()?;
@@ -362,6 +389,23 @@ impl Writer {
 
     fn text(&mut self, text: &str) -> Result<()> {
         self.short(text.as_bytes(), MAX_TEXT)
+    }
+
+    fn cut(&mut self, cut: Option<Cut>) -> Result<()> {
+        self.option(cut, |out, cut| {
+            out.u128(cut.token);
+            out.u64(cut.at);
+            Ok(())
+        })
+    }
+
+    /// The ids of a fleet's machines.
+    fn texts(&mut self, texts: &[String]) -> Result<()> {
+        if texts.len() > MAX_FLEET {
+            return Err(WireError::TooLong);
+        }
+        self.u8(texts.len() as u8);
+        texts.iter().try_for_each(|text| self.text(text))
     }
 
     fn data(&mut self, data: &[u8]) -> Result<()> {
@@ -530,6 +574,18 @@ impl Reader {
             return Err(WireError::TooLong);
         }
         self.take(length)
+    }
+
+    fn cut(&mut self) -> Result<Option<Cut>> {
+        self.option(|from| Ok(Cut { token: from.u128()?, at: from.u64()? }))
+    }
+
+    fn texts(&mut self) -> Result<Vec<String>> {
+        let count = usize::from(self.u8()?);
+        if count > MAX_FLEET {
+            return Err(WireError::TooLong);
+        }
+        (0..count).map(|_| self.text()).collect()
     }
 
     fn who(&mut self) -> Result<Who> {

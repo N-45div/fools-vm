@@ -527,7 +527,7 @@ fn a_hello_that_cannot_be_read_is_refused_without_a_number() {
     let knock = fools_proto::wire::Ask { n: 1, mark: 0, body: Question::Knock };
     let mut stream = play::left_behind(&host, 2, &[knock]);
     let Answer { n: 1, body: Ok(Reply::Word(word)), .. } = answer_on(&mut stream) else { panic!("the knock was not answered") };
-    let hello = fools_proto::wire::Ask { n: 2, mark: 0, body: Question::Hello { word, session: None, seen: 0, was: None } };
+    let hello = fools_proto::wire::Ask { n: 2, mark: 0, body: Question::Hello { word, session: None, seen: 0, was: None, held: None } };
     // One byte more than a hello has.
     let mut frame = hello.encode().unwrap();
     frame.push(0);

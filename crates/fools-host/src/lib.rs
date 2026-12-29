@@ -6,15 +6,19 @@
 //! * [`committer`]: the one thread that writes to it, and decides which
 //!   connection may.
 //! * [`server`]: speaks the protocol of `fools_proto::wire` with machines.
+//! * [`fleet`]: how the volume's record says which copies of a fleet go on together.
 //! * [`check`]: reads a copy of the volume's log again and checks what the store
 //!   promises and one promise of the service; `fools-host check LOG`.
+//! * [`tree`]: the branches of a log as a tree, with fleets; `fools-host tree LOG`.
 //!
 //! `docs/service.md` says what machines can count on.
 
 pub mod check;
 pub mod committer;
 pub mod flags;
+pub mod fleet;
 mod log;
 pub mod server;
+pub mod tree;
 pub mod volume;
 pub mod worker;

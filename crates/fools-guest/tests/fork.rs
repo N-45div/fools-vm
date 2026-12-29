@@ -418,7 +418,7 @@ fn left_by_a_machine_that_is_gone(host: &Host, n: u8, now: &str, mark: u64, was:
     host.machines.slow_once(Duration::from_millis(300));
     let knock = Ask { n: 1, mark, body: Question::Knock };
     // It did not wait for the host's word, so it has none to give back.
-    let hello = Ask { n: 2, mark, body: Question::Hello { word: 0, session: None, seen, was: Some(was) } };
+    let hello = Ask { n: 2, mark, body: Question::Hello { word: 0, session: None, seen, was: Some(was), held: None } };
     let mut left = left_behind(host, n, &[knock, hello]);
     std::thread::sleep(Duration::from_millis(100));
     host.machines.place(address(n), now, None);
@@ -469,7 +469,7 @@ fn what_a_machine_that_is_gone_left_behind_makes_nothing() {
 fn left_behind_and_answered(host: &Host, n: u8, now: &str, was: Was) -> (std::net::TcpStream, Vec<Answer>) {
     host.machines.slow_once(Duration::from_millis(300));
     let knock = Ask { n: 1, mark: 1, body: Question::Knock };
-    let hello = Ask { n: 2, mark: 1, body: Question::Hello { word: 0, session: None, seen: 1, was: Some(was) } };
+    let hello = Ask { n: 2, mark: 1, body: Question::Hello { word: 0, session: None, seen: 1, was: Some(was), held: None } };
     let mut left = left_behind(host, n, &[knock, hello]);
     std::thread::sleep(Duration::from_millis(100));
     host.machines.place(address(n), now, None);
@@ -558,7 +558,7 @@ fn a_hello_counts_only_with_the_word_of_its_own_knock() {
     let host = Host::start("word");
     host.client(2).commit(create("x")).unwrap();
     let was = || Some(Was { volume: host.volume().id(), machine: "mch_2".into(), branch: MAIN, mark: 0 });
-    let hello = |word| Question::Hello { word, session: None, seen: 1, was: was() };
+    let hello = |word| Question::Hello { word, session: None, seen: 1, was: was(), held: None };
     let refused = |connection: &mut Raw, question| {
         let said = connection.ask(1, question).unwrap().body;
         assert!(matches!(&said, Err(Refusal::Protocol(_))), "{said:?}");
@@ -596,12 +596,12 @@ fn a_word_that_let_a_hello_in_lets_no_hello_of_another_connection_in() {
     let was = Some(Was { volume: host.volume().id(), machine: "mch_2".into(), branch: MAIN, mark: 0 });
     let mut first = Raw::open(&host, 4);
     let word = first.knock(1).unwrap();
-    let said = first.ask(1, Question::Hello { word, session: None, seen: 1, was: was.clone() }).unwrap().body;
+    let said = first.ask(1, Question::Hello { word, session: None, seen: 1, was: was.clone(), held: None }).unwrap().body;
     assert!(matches!(&said, Ok(Reply::Hello(told)) if told.branch == FIRST), "{said:?}");
     // The same memory on a new connection, which it knocked on, gives the first one's word.
     let mut second = Raw::open(&host, 4);
     second.knock(1).unwrap();
-    let said = second.ask(1, Question::Hello { word, session: None, seen: 1, was }).unwrap().body;
+    let said = second.ask(1, Question::Hello { word, session: None, seen: 1, was, held: None }).unwrap().body;
     assert!(matches!(&said, Err(Refusal::Protocol(_))), "{said:?}");
     assert!(second.closed());
 }
@@ -618,7 +618,7 @@ fn the_worker_is_asked_who_calls_before_the_caller_is_given_its_word() {
     let word = gone.knock(1).unwrap();
     host.machines.place(address(4), "mch_new", None);
     let was = Some(Was { volume: gone.volume, machine: "mch_2".into(), branch: MAIN, mark: 0 });
-    let said = gone.ask(1, Question::Hello { word, session: None, seen: 1, was }).unwrap().body;
+    let said = gone.ask(1, Question::Hello { word, session: None, seen: 1, was, held: None }).unwrap().body;
     // The branch is the fork's, which was there. What is booted at its address has none.
     assert!(matches!(&said, Ok(Reply::Hello(told)) if told.who.id == "mch_4" && told.branch == FIRST), "{said:?}");
     let booted = host.client(4);
@@ -799,7 +799,7 @@ fn a_copy_that_says_its_parents_hello_says_every_word_of_it() {
         let (heard, mut placed) = (heard.lock().unwrap().clone(), placed.lock().unwrap().clone());
         // By mark: the host answers them in that order, and two threads of the proxy may tell it the other way round.
         placed.sort_by_key(|(ask, _)| ask.mark);
-        let words = |word: u128, session: Option<u128>| Question::Hello { word, session, seen, was: was.clone() };
+        let words = |word: u128, session: Option<u128>| Question::Hello { word, session, seen, was: was.clone(), held: None };
         let place = |told: &Attached| (told.who.id.clone(), told.branch, told.origin);
         let (cut, mut branch_of_the_copy) = (at(MAIN, seen), FIRST);
         let copy = match &placed[..] {
@@ -842,7 +842,7 @@ fn a_hello_must_give_back_every_bit_of_its_word() {
     for bit in [0, 63, 64, 127] {
         let mut connection = Raw::open(&host, 4);
         let word = connection.knock(1).unwrap();
-        let said = connection.ask(1, Question::Hello { word: word ^ (1u128 << bit), session: None, seen: 0, was: None }).unwrap().body;
+        let said = connection.ask(1, Question::Hello { word: word ^ (1u128 << bit), session: None, seen: 0, was: None, held: None }).unwrap().body;
         assert!(matches!(&said, Err(Refusal::Protocol(_))), "bit {bit}: {said:?}");
         assert!(connection.closed(), "bit {bit}");
     }

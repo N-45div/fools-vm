@@ -2,7 +2,7 @@
 //! arrives, whole, cut, changed or made up, does worse than an error.
 
 use fools_proto::codec::{length, WireError, PREFIX};
-use fools_proto::wire::{Answer, Ask, Attached, Fill, Question, Refusal, Reply, Was, Who, MAX_DATA, MAX_FRAME, MAX_TEXT, VERSION};
+use fools_proto::wire::{Answer, Ask, Attached, Cut, Fill, Question, Refusal, Reply, Was, Who, MAX_DATA, MAX_FRAME, MAX_TEXT, VERSION};
 use fools_store::{Attr, BranchId, Bytes, DirEntry, FileKind, Op, OpResult, Version, MAX_NAME};
 use proptest::collection::vec;
 use proptest::option;
@@ -54,15 +54,17 @@ fn was() -> impl Strategy<Value = Was> {
     })
 }
 
+fn cut() -> impl Strategy<Value = Cut> {
+    (any::<u128>(), any::<u64>()).prop_map(|(token, at)| Cut { token, at })
+}
+
 fn ask() -> impl Strategy<Value = Ask> {
     let body = prop_oneof![
         Just(Question::Knock),
-        (any::<u128>(), option::of(any::<u128>()), any::<u64>(), option::of(was())).prop_map(|(word, session, seen, was)| Question::Hello {
-            word,
-            session,
-            seen,
-            was
-        }),
+        (any::<u128>(), option::of(any::<u128>()), any::<u64>(), option::of(was()), option::of(cut()))
+            .prop_map(|(word, session, seen, was, held)| Question::Hello { word, session, seen, was, held }),
+        (any::<u128>(), vec(text(), 0..5), any::<u32>()).prop_map(|(word, machines, for_ms)| Question::Hold { word, machines, for_ms }),
+        Just(Question::Release),
         (any::<u64>(), name()).prop_map(|(parent, name)| Question::Lookup { parent, name }),
         any::<u64>().prop_map(|ino| Question::Getattr { ino }),
         (any::<u64>(), option::of((any::<u64>(), name()))).prop_map(|(ino, after)| Question::Readdir { ino, after }),
@@ -102,8 +104,19 @@ fn answer() -> impl Strategy<Value = Answer> {
     let result = prop_oneof![any::<u64>().prop_map(OpResult::Created), any::<u64>().prop_map(OpResult::Written), Just(OpResult::Done)];
     let body = prop_oneof![
         any::<u128>().prop_map(|word| Ok(Reply::Word(word))),
-        (who(), any::<u128>(), any::<u128>(), any::<u64>(), option::of(origin()))
-            .prop_map(|(who, volume, session, branch, origin)| Ok(Reply::Hello(Attached { who, volume, session, branch: BranchId(branch), origin }))),
+        (who(), any::<u128>(), any::<u128>(), any::<u64>(), option::of(origin()), option::of(cut())).prop_map(
+            |(who, volume, session, branch, origin, held)| Ok(Reply::Hello(Attached {
+                who,
+                volume,
+                session,
+                branch: BranchId(branch),
+                origin,
+                held
+            }))
+        ),
+        (any::<u128>(), any::<u64>()).prop_map(|(token, branch)| Ok(Reply::Held { token, branch: BranchId(branch) })),
+        (any::<bool>(), vec(text(), 0..5)).prop_map(|(intact, told)| Ok(Reply::Released { intact, told })),
+        Just(Err(Refusal::Held)),
         attr().prop_map(|attr| Ok(Reply::Attr(attr))),
         (vec(entry, 0..40), any::<bool>()).prop_map(|(entries, more)| Ok(Reply::Entries { entries, more })),
         data().prop_map(|data| Ok(Reply::Data(data))),
@@ -198,7 +211,7 @@ fn the_most_data_fits_and_one_byte_more_is_refused() {
 
     let hello = |length| {
         let was = Some(Was { volume: 7, machine: "m".repeat(length), branch: BranchId(3), mark: 0 });
-        Ask { n: 1, mark: 1, body: Question::Hello { word: 3, session: Some(5), seen: 9, was } }
+        Ask { n: 1, mark: 1, body: Question::Hello { word: 3, session: Some(5), seen: 9, was, held: None } }
     };
     assert_eq!(Ask::decode(payload(hello(MAX_TEXT).encode().unwrap())), Ok(hello(MAX_TEXT)));
     assert_eq!(hello(MAX_TEXT + 1).encode(), Err(WireError::TooLong));

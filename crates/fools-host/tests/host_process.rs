@@ -91,7 +91,7 @@ fn ask(stream: &mut TcpStream, n: u64, body: Question) -> Answer {
 /// Knocks as question 1 and says hello as question 2, with the word the knock was answered with.
 fn hello(stream: &mut TcpStream, session: Option<u128>) -> Answer {
     let Answer { n: 1, seq: 0, body: Ok(Reply::Word(word)) } = ask(stream, 1, Question::Knock) else { panic!("the knock was not answered") };
-    ask(stream, 2, Question::Hello { word, session, seen: 0, was: None })
+    ask(stream, 2, Question::Hello { word, session, seen: 0, was: None, held: None })
 }
 
 #[tokio::test(flavor = "multi_thread")]

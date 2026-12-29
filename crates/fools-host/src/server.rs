@@ -16,13 +16,20 @@
 //! machine's hello, and is placed as that. A knock or a hello that
 //! a machine left behind as it was removed makes nothing, whoever has its address
 //! by the time the host reads it: nobody heard the word it would need.
+//!
+//! A connection may ask for a hold in its hello's place, see `Question::Hold`. It
+//! is no daemon's connection: it has no session, replaces none and commits nothing.
+//! The word shows as much as it does for a hello: that the caller is the machine
+//! the worker named, or a copy of its memory. A copy that asks for a hold gets one
+//! on whatever branch its own machine's daemon is on, or none if that has not
+//! said hello; and a hold harms no one, it only makes operations wait.
 
 use crate::committer::Greeting;
 use crate::log::log;
 use crate::volume::{random, Volume};
 use crate::worker::Worker;
 use fools_proto::codec::{length, PREFIX};
-use fools_proto::wire::{Answer, Ask, Question, Refusal, Reply, MAX_TEXT};
+use fools_proto::wire::{Answer, Ask, Question, Refusal, Reply, MAX_HOLD_MS, MAX_TEXT};
 use fools_store::Bytes;
 use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
@@ -93,8 +100,14 @@ async fn speak(mut stream: TcpStream, peer: SocketAddr, conn: u64, worker: &Work
         Some(Ok(ask)) => ask,
         Some(Err(why)) => return refuse(&mut stream, 0, Refusal::Protocol(why)).await,
     };
-    let Question::Hello { word: given, session, seen, was } = hello.body else {
-        return refuse(&mut stream, hello.n, Refusal::Protocol("the second question is not a hello".into())).await;
+    if let Question::Hold { word: given, machines, for_ms } = hello.body {
+        if given != word || hello.mark != knock.mark {
+            return refuse(&mut stream, hello.n, Refusal::Protocol("the hold does not give back the word its knock was answered with".into())).await;
+        }
+        return hold(&mut stream, hello.n, conn, who.id.clone(), volume.hold(conn, who, machines, for_ms).await, volume).await;
+    }
+    let Question::Hello { word: given, session, seen, was, held } = hello.body else {
+        return refuse(&mut stream, hello.n, Refusal::Protocol("the second question is neither a hello nor a hold".into())).await;
     };
     if given != word {
         return refuse(&mut stream, hello.n, Refusal::Protocol("the hello does not give back the word its knock was answered with".into())).await;
@@ -105,20 +118,21 @@ async fn speak(mut stream: TcpStream, peer: SocketAddr, conn: u64, worker: &Work
     if hello.mark != knock.mark {
         return refuse(&mut stream, hello.n, Refusal::MarkChanged).await;
     }
-    let (tip, said) = volume.hello(Greeting { conn, mark: hello.mark, who, session, seen, was }).await;
+    let (tip, said) = volume.hello(Greeting { conn, mark: hello.mark, who, session, seen, was, held }).await;
     let branch = match said {
         Ok(Reply::Hello(attached)) => {
             let (who, branch) = (&attached.who, attached.branch);
             // A session it was given just now is marked: its memory had none, or one of before it was carried on.
             log!(
-                "conn {conn} {peer} is {} {:?} from={:?} session={:032x}{} mark={} seen={seen} branch={} tip={tip}",
+                "conn {conn} {peer} is {} {:?} from={:?} session={:032x}{} mark={} seen={seen} branch={} tip={tip}{}",
                 who.id,
                 who.name,
                 who.from,
                 attached.session,
                 if session.is_none() { " (new)" } else { "" },
                 hello.mark,
-                branch.0
+                branch.0,
+                attached.held.map_or_else(String::new, |cut| format!(" held={:032x}", cut.token))
             );
             send(&mut stream, Answer { n: hello.n, seq: tip, body: Ok(Reply::Hello(attached)) }).await?;
             branch
@@ -138,16 +152,52 @@ async fn speak(mut stream: TcpStream, peer: SocketAddr, conn: u64, worker: &Work
             // Another memory speaks: a fork that was given its parent's address and with it this connection.
             _ if ask.mark != hello.mark => (0, Err(Refusal::MarkChanged)),
             Question::Knock | Question::Hello { .. } => (0, Err(Refusal::Protocol("a second knock or hello on one connection".into()))),
+            Question::Hold { .. } | Question::Release => (0, Err(Refusal::Protocol("a hold is asked for in the hello's place".into()))),
             Question::Commit { counter, op, fill } => volume.commit(conn, counter, op, fill).await,
             read => volume.read(branch, read).await,
         };
         match body {
-            // What the volume says, yes or no, is an answer. Any other refusal ends the connection.
-            Ok(_) | Err(Refusal::Volume { .. }) => send(&mut stream, Answer { n: ask.n, seq, body }).await?,
+            // What the volume says, yes or no, is an answer, and so is that its branch is held
+            // still for now. Any other refusal ends the connection.
+            Ok(_) | Err(Refusal::Volume { .. } | Refusal::Held) => send(&mut stream, Answer { n: ask.n, seq, body }).await?,
             Err(refusal) => return refuse(&mut stream, ask.n, refusal).await,
         }
         answered += 1;
     }
+}
+
+/// A connection that asked for a hold, after the volume has said `said` to that: until it
+/// releases the hold, closes, or says anything else. The hold ends with the connection
+/// whatever way that ends, see `Job::Gone`.
+async fn hold(
+    stream: &mut TcpStream,
+    n: u64,
+    conn: u64,
+    machine: String,
+    said: (u64, Result<Reply, Refusal>),
+    volume: &Volume,
+) -> io::Result<String> {
+    let (seq, body) = said;
+    let Ok(Reply::Held { token, branch }) = &body else {
+        let end = format!("asked for a hold as {machine}, and was told {body:?}");
+        send(stream, Answer { n, seq, body }).await?;
+        return Ok(end);
+    };
+    let held = format!("held branch {} at {seq} as {machine}, token {token:032x}", branch.0);
+    send(stream, Answer { n, seq, body }).await?;
+    // No longer than a hold lasts, and a moment for the release to come.
+    let ask = match next(stream, Duration::from_millis(MAX_HOLD_MS.into()) + PROMPT).await? {
+        None => return Ok(format!("{held}, and closed without a release")),
+        Some(Ok(ask)) => ask,
+        Some(Err(why)) => return refuse(stream, 0, Refusal::Protocol(why)).await,
+    };
+    if ask.body != Question::Release {
+        return refuse(stream, ask.n, Refusal::Protocol("after a hold comes its release and nothing else".into())).await;
+    }
+    let (seq, body) = volume.release(conn).await;
+    let end = format!("{held}, and released it: {body:?}");
+    send(stream, Answer { n: ask.n, seq, body }).await?;
+    Ok(end)
 }
 
 /// The next question, `None` if the caller closed the connection instead, or

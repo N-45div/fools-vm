@@ -44,13 +44,13 @@ fn machine(id: &str) -> Who {
 
 /// The hello of a memory with no past in machine `id`.
 fn hello(conn: u64, id: &str, session: Option<u128>) -> Greeting {
-    Greeting { conn, mark: 0, who: machine(id), session, seen: 0, was: None }
+    Greeting { conn, mark: 0, who: machine(id), session, seen: 0, was: None, held: None }
 }
 
 /// The hello of a memory that was told `told` under the mark `under` and has seen `seen`; now in machine `id`, under `mark`.
 fn memory(conn: u64, id: &str, mark: u64, session: Option<u128>, seen: u64, told: &Attached, under: u64) -> Greeting {
     let was = Was { volume: told.volume, machine: told.who.id.clone(), branch: told.branch, mark: under };
-    Greeting { conn, mark, who: machine(id), session, seen, was: Some(was) }
+    Greeting { conn, mark, who: machine(id), session, seen, was: Some(was), held: None }
 }
 
 async fn attached(volume: &Volume, greeting: Greeting) -> (u64, Attached) {

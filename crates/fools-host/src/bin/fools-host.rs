@@ -1,5 +1,6 @@
 //! fools-host: the process a virtax worker runs for `[[cluster.host_services]]`.
-//! `fools-host check LOG` instead reads a copy of a volume's log and says whether it is sound.
+//! `fools-host check LOG` instead reads a copy of a volume's log and says whether it is sound,
+//! and `fools-host tree LOG` shows its branches as a tree.
 
 use anyhow::{Context, Result};
 use fools_host::flags::{Config, Flags};
@@ -14,6 +15,9 @@ async fn main() -> Result<()> {
         if word == "check" {
             let sound = fools_host::check::run(std::path::Path::new(log))?;
             std::process::exit(i32::from(!sound));
+        }
+        if word == "tree" {
+            return fools_host::tree::run(std::path::Path::new(log));
         }
     }
     let flags = Flags::parse(arguments.into_iter())?;

@@ -37,10 +37,21 @@
 //!   fork's branch from that and `seen`, so at every instant `seen` must be a
 //!   version of that branch which this memory was told; see [`Client::hello`]
 //!   for why it is.
+//!
+//! And one thing more, for a fleet. While the branch is held still for the
+//! captures of several machines the host does no operation on it, and says so:
+//! the daemon keeps its connection and asks again shortly, with the lock on the
+//! connection let go in between, so that the hello of the hook before a capture
+//! gets through. That hello is answered with the cut, which this memory keeps
+//! beside what it was and says back in its next hello: a copy made now is put
+//! with the copies of the fleet's other machines if it has seen exactly the
+//! cut's version. Every hook forgets the cut before it asks, so a memory says
+//! only a cut that the hello of the last hook before its capture was told, or a
+//! later hello; never one of an earlier capture.
 
 use crate::events::Events;
 use crate::link::Link;
-use fools_proto::wire::{Attached, Fill, Question, Refusal, Reply, Was, MAX_DATA};
+use fools_proto::wire::{Attached, Cut, Fill, Question, Refusal, Reply, Was, MAX_DATA};
 use fools_store::{Attr, Bytes, DirEntry, Ino, Op, OpResult, Seq, MAX_NAME};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -55,6 +66,11 @@ const CONNECT: Duration = Duration::from_millis(250);
 const ANSWER: Duration = Duration::from_secs(5);
 /// Between two tries, with the lock let go.
 const REST: Duration = Duration::from_millis(10);
+/// Before an operation is sent again that was not done because its branch is held still.
+const HELD_REST: Duration = Duration::from_millis(25);
+/// How long in all an operation waits for holds to end, on top of the daemon's patience.
+/// Holds can follow one another; a program is not kept waiting for ever by them.
+const HELD_MOST: Duration = Duration::from_secs(60);
 
 pub struct Options {
     pub host: SocketAddr,
@@ -73,6 +89,8 @@ struct Own {
     session: Option<(u128, u64)>,
     /// What the last answered hello said; `None` before the first.
     was: Option<Was>,
+    /// The cut that hello named, if no hook has begun since.
+    held: Option<Cut>,
 }
 
 /// A connection and what it was opened for.
@@ -160,6 +178,8 @@ enum Miss {
     /// The connection or the host; the next try may do better.
     Again(String),
     Never(Refusal),
+    /// The branch is held still. The host is there and the connection is kept.
+    Held,
 }
 
 impl From<io::Error> for Miss {
@@ -186,9 +206,10 @@ fn mismatch() -> Fault {
 }
 
 /// Who and where the host says this daemon is, for the events.
-pub fn told(Attached { who, branch, origin, .. }: &Attached) -> String {
+pub fn told(Attached { who, branch, origin, held, .. }: &Attached) -> String {
     let cut = origin.map_or_else(String::new, |origin| format!(" cut from branch {} at {}", origin.branch.0, origin.seq));
-    format!("{} {:?} from={:?} branch={}{cut}", who.id, who.name, who.from, branch.0)
+    let held = held.map_or_else(String::new, |held| format!(" held={:032x} at {}", held.token, held.at));
+    format!("{} {:?} from={:?} branch={}{cut}{held}", who.id, who.name, who.from, branch.0)
 }
 
 impl Client {
@@ -261,6 +282,18 @@ impl Client {
     #[doc(hidden)]
     pub fn was(&self) -> Option<Was> {
         locked(&self.own).was.clone()
+    }
+
+    /// The cut this memory would say in a hello now, see the top of this file.
+    pub fn held(&self) -> Option<Cut> {
+        locked(&self.own).held
+    }
+
+    /// Forgets the cut. For the beginning of every hook: what the hello of an earlier
+    /// capture's hook was told is not said by a copy made at a later one, should the
+    /// later hook's own hello fail.
+    pub fn forget_held(&self) {
+        locked(&self.own).held = None;
     }
 
     /// What this memory's last hello was answered. `None` before the first, and in a memory
@@ -398,7 +431,8 @@ impl Client {
     }
 
     fn ask_in(&self, question: Question, mut sent_in: Option<u128>) -> Result<(Seq, Reply)> {
-        let until = Instant::now() + self.options.patience;
+        let mut until = Instant::now() + self.options.patience;
+        let mut held = Duration::ZERO;
         loop {
             let tried = self.once(&mut locked(&self.link), &question, &mut sent_in);
             match tried {
@@ -406,6 +440,21 @@ impl Client {
                 Ok((_, Err(Refusal::Volume { errno, why }))) => return Err(Fault::Volume { errno, why }),
                 Ok((_, Err(refusal))) | Err(Miss::Never(refusal)) => return Err(Fault::Refused(refusal)),
                 Err(Miss::Again(why)) => self.missed(why, until)?,
+                // Not done, and nothing of it is kept by the host: the next try is the first again.
+                // The time it waits here is not taken from its patience with a host that is silent.
+                Err(Miss::Held) => {
+                    if held.is_zero() {
+                        self.events.add("held", "the branch is held still for a fleet's captures; an operation waits");
+                    }
+                    if held >= HELD_MOST {
+                        let why = format!("the branch was held still for {} s of this operation", held.as_secs());
+                        self.events.add("gave-up", why.clone());
+                        return Err(Fault::GaveUp(why));
+                    }
+                    std::thread::sleep(HELD_REST);
+                    held += HELD_REST;
+                    until += HELD_REST;
+                }
             }
         }
     }
@@ -442,6 +491,12 @@ impl Client {
                 // The host is not lost, and the next try says hello.
                 self.lost.store(true, Ordering::Relaxed);
                 Err(Miss::Again("the operation's number was used by another memory".into()))
+            }
+            // The answer's version is the one the branch is held at: it is told, so it is seen.
+            Err(Refusal::Held) => {
+                self.seen.fetch_max(answer.seq, Ordering::Relaxed);
+                *kept = Some(open);
+                Err(Miss::Held)
             }
             body => {
                 self.seen.fetch_max(answer.seq, Ordering::Relaxed);
@@ -491,14 +546,20 @@ impl Client {
         // look that took the word says this hello, under this mark, or none, and the host takes it for
         // this machine's, which it is. The look before an answer is taken then sends the copy away with
         // nothing of it. The host's knock rests on both.
-        let was = locked(&self.own).was.clone();
-        let hello = Question::Hello { word, session, seen: self.seen(), was };
+        let (was, held) = {
+            let own = locked(&self.own);
+            (own.was.clone(), own.held)
+        };
+        let hello = Question::Hello { word, session, seen: self.seen(), was, held };
         let answer = link.ask(sequence, hello, left(ANSWER), go_on)?;
         match answer.body {
             Ok(Reply::Hello(attached)) => {
                 self.lost.store(false, Ordering::Relaxed);
                 let mut own = locked(&self.own);
                 own.was = Some(Was { volume: attached.volume, machine: attached.who.id.clone(), branch: attached.branch, mark: sequence });
+                // With `was` and before `seen`, like it: the cut is of the branch `was` names,
+                // and a memory that has the cut and not yet its version is not put with the fleet.
+                own.held = attached.held;
                 if session.is_none() {
                     own.session = Some((attached.session, sequence));
                 }
@@ -562,6 +623,8 @@ impl Client {
                 Err(Miss::Never(refusal)) => return (Err(Fault::Refused(refusal)), tries),
                 Err(Miss::Again(why)) if Instant::now() >= until => return (Err(Fault::GaveUp(why)), tries),
                 Err(Miss::Again(_)) => std::thread::sleep(Duration::from_millis(1)),
+                // No hello is answered so.
+                Err(Miss::Held) => return (Err(Fault::Refused(Refusal::Held)), tries),
             }
         }
     }

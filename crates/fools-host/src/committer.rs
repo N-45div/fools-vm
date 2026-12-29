@@ -21,14 +21,34 @@
 //! one also by a host that has never met its parent. Which connections there
 //! were is not in the log and need not be: a hello that an older connection left
 //! behind cannot outlive the service, since its connection cannot.
+//!
+//! Last, it holds a branch still while a fleet is captured, and puts the copies of
+//! a fleet's machines on one branch. virtax captures one machine at a time. So
+//! that the captures of several are one cut all the same, nothing is committed on
+//! their branch from the first capture's hello to the last, and each daemon's
+//! hello in that time is answered with the cut: the version the branch stands at,
+//! and a token. The copies say it back.
+//!
+//! Three things do three jobs there. That every copy has seen exactly the cut's
+//! version makes the cut a consistent one: that version was in the log before any
+//! of them was captured, so nothing up to it was begun after a capture, and none
+//! knows anything later. Only that is checked when a copy is placed, and only that
+//! is needed. The token says which captures were meant to be one fleet. And the
+//! hold makes it likely that all of them see the same version; where it fails,
+//! because it ran out, the service was started again or a capture came late, that
+//! copy gets a branch of its own as any fork does. A fleet may come out split. It
+//! does not come out with a copy that knows what its universe does not have.
+//! The hold is in no log: a service started again holds nothing.
 
+use crate::fleet::{Member, Universe, FLEET, MEMBER};
 use crate::log::{log, wall};
 use crate::volume::{refused, tip, NAMED};
-use fools_proto::wire::{Attached, Fill, Refusal, Reply, Was, Who};
-use fools_store::{BranchId, BranchInfo, Committed, Ino, LogStore, Op, OpId, OpResult, Request, Seq, Store, Version, MAX_BATCH_BYTES};
-use std::collections::HashMap;
+use fools_proto::wire::{Attached, Cut, Fill, Refusal, Reply, Was, Who, MAX_HOLD_MS};
+use fools_store::{BranchId, BranchInfo, Committed, Ino, LogStore, Op, OpId, OpResult, Request, Seq, Store, Version, MAX_BATCH_BYTES, MAX_KEY};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, RwLock};
 
 /// The most jobs in one batch.
@@ -50,6 +70,8 @@ pub struct Greeting {
     pub session: Option<u128>,
     pub seen: Seq,
     pub was: Option<Was>,
+    /// The cut its memory was told of, see [`Cut`].
+    pub held: Option<Cut>,
 }
 
 pub enum Job {
@@ -64,9 +86,22 @@ pub enum Job {
         fill: Fill,
         answer: oneshot::Sender<Said>,
     },
-    /// The connection has ended, and commits no more.
+    /// The connection has ended, and commits no more. A hold it asked for is over.
     Gone {
         conn: u64,
+    },
+    /// Holds still the branch of the machine `who`, for the captures of `machines`.
+    Hold {
+        conn: u64,
+        who: Who,
+        machines: Vec<String>,
+        for_ms: u32,
+        answer: oneshot::Sender<Said>,
+    },
+    /// Ends the hold the connection asked for.
+    Release {
+        conn: u64,
+        answer: oneshot::Sender<Said>,
     },
 }
 
@@ -82,6 +117,15 @@ impl Job {
     /// Whether it is an append to a file whose end depends on the jobs of `round`.
     fn must_follow(&self, round: &[Job]) -> bool {
         matches!(self, Self::Commit { fill: Fill { end: true, .. }, .. }) && round.iter().any(|job| job.resizes() == self.resizes())
+    }
+
+    /// Whether it must be the first of its round. A hold is: the version it holds the branch at
+    /// is the branch's tip as the round begins, and every operation let in before the hold is
+    /// done by then. Inside a round those are only gathered, and committed after it: they would
+    /// land above the cut, every member would be told a later version than the cut's, and no
+    /// copy would be put with its fleet.
+    fn begins_a_round(&self) -> bool {
+        matches!(self, Self::Hold { .. })
     }
 
     /// What the store counts it as, see `MAX_BATCH_BYTES`.
@@ -103,6 +147,19 @@ struct Speaker {
 /// A branch and where it was cut; the main branch was cut nowhere.
 type Place = (BranchId, Option<Version>);
 
+/// A branch held still.
+struct Hold {
+    /// The connection that asked for it, and whose end ends it.
+    conn: u64,
+    cut: Cut,
+    /// From when on it is in force no more. It is kept until it is released, to say what became of it.
+    until: Instant,
+    /// The machines to be captured.
+    invited: Vec<String>,
+    /// Those of them whose daemon was told of the cut.
+    told: Vec<String>,
+}
+
 pub struct Committer {
     store: Arc<RwLock<LogStore>>,
     batches: Arc<AtomicU64>,
@@ -118,6 +175,16 @@ pub struct Committer {
     newest: HashMap<String, u64>,
     /// The connections that may commit: each machine's newest, until it ends.
     speaking: HashMap<u64, Speaker>,
+    /// The branch that holds the volume's name: members' marks are cut from it.
+    named: Option<BranchId>,
+    /// The universes the volume's record has, and where each was cut.
+    universes: HashMap<Universe, (BranchId, Version)>,
+    /// The machines whose memory has a copy in each universe: one copy of each at most.
+    taken: HashSet<(Universe, String)>,
+    /// The branches held still, or that were until their time ran out. In no log.
+    holds: HashMap<BranchId, Hold>,
+    /// The time of the round at hand: a hold is in force for all of a round or for none of it.
+    now: Instant,
 }
 
 /// An operation in the batch, waiting to be told what became of it.
@@ -135,10 +202,35 @@ struct Waiting {
 impl Committer {
     /// `branches` are all that the store has, `volume` is its name, and `first` the first session to give out.
     pub fn new(store: Arc<RwLock<LogStore>>, batches: Arc<AtomicU64>, branches: Vec<BranchInfo>, volume: u128, first: u128) -> Self {
-        // The branch that holds the volume's name is no machine's.
-        let machines = branches.into_iter().filter(|branch| !branch.key.as_deref().is_some_and(|key| key.starts_with(NAMED)));
-        let branches = machines.filter_map(|branch| Some((branch.key?, (branch.id, branch.parent?)))).collect();
-        Self { store, batches, volume, next: first, branches, newest: HashMap::new(), speaking: HashMap::new() }
+        let (mut machines, mut universes, mut members, mut named) = (HashMap::new(), HashMap::new(), Vec::new(), None);
+        for branch in branches {
+            let (Some(key), Some(parent)) = (branch.key, branch.parent) else { continue };
+            if key.starts_with(NAMED) {
+                // The branch that holds the volume's name is no machine's.
+                named = Some(branch.id);
+            } else if let Some(universe) = Universe::of(&key) {
+                universes.insert(universe, (branch.id, parent));
+            } else if let Some(member) = Member::of(&key) {
+                members.push(member);
+            } else if key.starts_with(FLEET) || key.starts_with(MEMBER) {
+                log!("branch {} has the key {key:?}, which names no universe and no member: it is nobody's", branch.id.0);
+            } else {
+                machines.insert(key, (branch.id, parent));
+            }
+        }
+        // A member is on its universe's branch, which was cut where the universe was.
+        let mut taken = HashSet::new();
+        for Member { universe, parent, machine } in members {
+            match universes.get(&universe) {
+                Some(place) => {
+                    machines.insert(machine, *place);
+                    taken.insert((universe, parent));
+                }
+                None => log!("machine {machine} is marked a member of {}, and the volume has no such universe", universe.key()),
+            }
+        }
+        let (newest, speaking, holds) = Default::default();
+        Self { store, batches, volume, next: first, branches: machines, newest, speaking, named, universes, taken, holds, now: Instant::now() }
     }
 
     /// Until every sender of jobs is gone.
@@ -150,7 +242,7 @@ impl Committer {
             while round.len() < MOST {
                 let Ok(next) = jobs.try_recv() else { break };
                 size += next.size();
-                if size > MAX_BATCH_BYTES || next.must_follow(&round) {
+                if size > MAX_BATCH_BYTES || next.must_follow(&round) || next.begins_a_round() {
                     left_over = Some(next);
                     break;
                 }
@@ -165,6 +257,7 @@ impl Committer {
         // Not the async runtime's thread: it may wait here, and sync below.
         let shared = Arc::clone(&self.store);
         let mut store = shared.blocking_write();
+        self.now = Instant::now();
         for job in jobs {
             match job {
                 Job::Hello { greeting, answer } => {
@@ -177,6 +270,11 @@ impl Committer {
                         let _ = answer.send((0, Err(Refusal::Fenced)));
                         continue;
                     };
+                    // Nothing is done on a branch that is held still, and the caller asks again.
+                    if let Some(hold) = self.in_force(branch) {
+                        let _ = answer.send((hold.cut.at, Err(Refusal::Held)));
+                        continue;
+                    }
                     let changes = match op {
                         Op::Truncate { ino, .. } | Op::SetAttr { ino, .. } => Some(ino),
                         _ => None,
@@ -189,6 +287,25 @@ impl Committer {
                 }
                 Job::Gone { conn } => {
                     self.speaking.remove(&conn);
+                    if let Some(hold) = self.release(conn) {
+                        log!("the hold {:032x} ended with its connection {conn}", hold.cut.token);
+                    }
+                }
+                Job::Hold { conn, who, machines, for_ms, answer } => {
+                    // The first of its round, see `Job::begins_a_round`: nothing waits to be committed.
+                    let _ = answer.send(self.hold(&store, conn, &who, machines, for_ms));
+                }
+                Job::Release { conn, answer } => {
+                    let said = match self.release(conn) {
+                        Some(hold) => {
+                            let intact = self.now < hold.until;
+                            let (token, at) = (hold.cut.token, hold.cut.at);
+                            log!("the hold {token:032x} at {at} is released, intact={intact}: told of it were {:?} of {:?}", hold.told, hold.invited);
+                            (at, Ok(Reply::Released { intact, told: hold.told }))
+                        }
+                        None => (0, Err(Refusal::Volume { errno: libc::EINVAL, why: "this connection holds no branch".into() })),
+                    };
+                    let _ = answer.send(said);
                 }
             }
         }
@@ -242,11 +359,54 @@ impl Committer {
         answered.collect()
     }
 
+    /// The hold on a branch, if it is in force in this round.
+    fn in_force(&self, branch: BranchId) -> Option<&Hold> {
+        self.holds.get(&branch).filter(|hold| self.now < hold.until)
+    }
+
+    /// Ends the hold the connection `conn` asked for, and gives it.
+    fn release(&mut self, conn: u64) -> Option<Hold> {
+        let branch = *self.holds.iter().find(|(_, hold)| hold.conn == conn)?.0;
+        self.holds.remove(&branch)
+    }
+
+    /// Holds still the branch the machine `who` is on. Which that is its daemon's connection
+    /// says, the one that may commit: the volume's record alone gives the main branch to a
+    /// fork whose first hello is still to come, and the wrong branch would be held.
+    fn hold(&mut self, store: &LogStore, conn: u64, who: &Who, machines: Vec<String>, for_ms: u32) -> Said {
+        let no = |errno, why: &str| (0, Err(Refusal::Volume { errno, why: why.into() }));
+        let speaker = self.newest.get(&who.id).and_then(|newest| self.speaking.get(newest));
+        let Some(&Speaker { branch, .. }) = speaker else {
+            return no(libc::ENOTCONN, "this machine's daemon has no connection to the volume: there is no branch to hold");
+        };
+        if machines.is_empty() {
+            return no(libc::EINVAL, "a hold names the machines that will be captured");
+        }
+        if self.in_force(branch).is_some() {
+            return no(libc::EBUSY, "the branch is held already");
+        }
+        if self.holds.values().any(|hold| hold.conn == conn) {
+            return no(libc::EINVAL, "this connection holds a branch already");
+        }
+        let cut = Cut { token: self.issue(), at: tip(store, branch) };
+        let until = self.now + Duration::from_millis(for_ms.min(MAX_HOLD_MS).into());
+        log!(
+            "machine {} holds branch {} at {} for {for_ms} ms, token {:032x}, for the captures of {machines:?}",
+            who.id,
+            branch.0,
+            cut.at,
+            cut.token
+        );
+        // One whose time ran out and that was never released is replaced, and forgotten.
+        self.holds.insert(branch, Hold { conn, cut, until, invited: machines, told: Vec::new() });
+        (cut.at, Ok(Reply::Held { token: cut.token, branch }))
+    }
+
     /// Finds the machine's branch, gives the memory a session if it asks for one, and lets
     /// this connection alone speak for the machine.
     fn attach(&mut self, store: &mut LogStore, greeting: Greeting) -> Result<Attached, Refusal> {
-        let Greeting { conn, mark, who, session, seen, was } = greeting;
-        if who.id.starts_with(NAMED) {
+        let Greeting { conn, mark, who, session, seen, was, held } = greeting;
+        if [NAMED, FLEET, MEMBER].iter().any(|kind| who.id.starts_with(kind)) {
             return Err(Refusal::Unplaced(format!("{:?} is no machine's id", who.id)));
         }
         // The hello itself was held up, and a newer connection of its machine was quicker. Also
@@ -255,13 +415,24 @@ impl Committer {
         if self.newest.get(&who.id).is_some_and(|newer| *newer > conn) {
             return Err(Refusal::Fenced);
         }
-        let (branch, origin) = self.place(store, mark, &who, seen, was)?;
+        let (branch, origin) = self.place(store, mark, &who, seen, was, held)?;
         let session = session.unwrap_or_else(|| self.issue());
         if let Some(older) = self.newest.insert(who.id.clone(), conn) {
             self.speaking.remove(&older);
         }
         self.speaking.insert(conn, Speaker { session, branch });
-        Ok(Attached { who, volume: self.volume, session, branch, origin })
+        // A machine that is to be captured while its branch is held is told of the cut. The
+        // answer's version is the branch's tip, and nothing is committed on a held branch: so
+        // it is the cut's version, and that is what this memory has seen when it is copied.
+        let now = self.now;
+        let hold = self.holds.get_mut(&branch).filter(|hold| now < hold.until && hold.invited.contains(&who.id));
+        let held = hold.map(|hold| {
+            if !hold.told.contains(&who.id) {
+                hold.told.push(who.id.clone());
+            }
+            hold.cut
+        });
+        Ok(Attached { who, volume: self.volume, session, branch, origin, held })
     }
 
     /// A session nobody has.
@@ -277,7 +448,7 @@ impl Committer {
     }
 
     /// Where a memory belongs that now runs in the machine `who`.
-    fn place(&mut self, store: &mut LogStore, mark: u64, who: &Who, seen: Seq, was: Option<Was>) -> Result<Place, Refusal> {
+    fn place(&mut self, store: &mut LogStore, mark: u64, who: &Who, seen: Seq, was: Option<Was>, held: Option<Cut>) -> Result<Place, Refusal> {
         // A daemon with no past: new, or started again after a crash.
         let Some(was) = was else { return Ok(self.recorded(&who.id)) };
         let stranded = |why: String| {
@@ -332,6 +503,10 @@ impl Committer {
             Some((branch, _)) => return stranded(format!("this machine's branch {} was cut elsewhere", branch.0)),
             None => {}
         }
+        // A copy of one of a fleet's machines goes on with the fleet's other copies.
+        if let Some(joined) = held.and_then(|held| self.join(store, who, &was, cut, held)) {
+            return Ok(joined);
+        }
         let branch = store.branch(cut.branch, cut.seq, &who.id).map_err(|error| {
             log!("a branch for machine {} FAILED: {error}", who.id);
             refused(&error)
@@ -339,6 +514,59 @@ impl Committer {
         log!("machine {} is a fork of {}: branch {} made from branch {} at {}", who.id, was.machine, branch.0, cut.branch.0, cut.seq);
         self.branches.insert(who.id.clone(), (branch, cut));
         Ok((branch, Some(cut)))
+    }
+}
+
+impl Committer {
+    /// Puts the fork `who`, whose memory is `was.machine`'s and was told of the cut `held`, on
+    /// the branch of a universe of that fleet: the first that has no copy of that memory yet.
+    /// `None` if it does not belong there or cannot be put there; it is then a fork like any
+    /// other, with a branch of its own.
+    ///
+    /// It belongs there if it has seen exactly the cut's version, no more and no less. More, and
+    /// it knows what the universe does not have. Less, and the machine it is a copy of may have
+    /// written, after this memory was copied, something that is in the universe: an effect
+    /// whose cause this copy would do again.
+    fn join(&mut self, store: &mut LogStore, who: &Who, was: &Was, cut: Version, held: Cut) -> Option<Place> {
+        let alone = |why: String| {
+            log!("machine {} is NOT with the fleet {:032x}: {why}", who.id, held.token);
+            None
+        };
+        if held.at != cut.seq {
+            return alone(format!("its memory was told of a cut at {}, and has seen {}", held.at, cut.seq));
+        }
+        let Some(named) = self.named else { return alone("the volume has no name, and no place for a member's mark".into()) };
+        let mut universe = Universe { token: held.token, n: 0 };
+        while self.taken.contains(&(universe, was.machine.clone())) {
+            universe.n = universe.n.checked_add(1)?;
+        }
+        let mark = Member { universe, parent: was.machine.clone(), machine: who.id.clone() }.key();
+        if mark.len() > MAX_KEY {
+            return alone("the two machines' ids are too long for a key".into());
+        }
+        // First the universe, then the mark: a host that ends between the two has made a branch
+        // nobody is on, and finds it again when this hello is said again.
+        let branch = match self.universes.get(&universe) {
+            Some((branch, origin)) if *origin == cut => *branch,
+            Some((branch, origin)) => {
+                return alone(format!("its universe, branch {}, was cut from branch {} at {}", branch.0, origin.branch.0, origin.seq));
+            }
+            None => match store.branch(cut.branch, cut.seq, &universe.key()) {
+                Ok(branch) => {
+                    log!("{} is branch {}, made from branch {} at {}", universe.key(), branch.0, cut.branch.0, cut.seq);
+                    self.universes.insert(universe, (branch, cut));
+                    branch
+                }
+                Err(error) => return alone(format!("a branch for its universe FAILED: {error}")),
+            },
+        };
+        if let Err(error) = store.branch(named, 0, &mark) {
+            return alone(format!("its mark FAILED: {error}"));
+        }
+        log!("machine {} is a copy of {} in {}: on branch {} with the fleet's other copies", who.id, was.machine, universe.key(), branch.0);
+        self.taken.insert((universe, was.machine.clone()));
+        self.branches.insert(who.id.clone(), (branch, cut));
+        Some((branch, Some(cut)))
     }
 }
 
@@ -376,6 +604,7 @@ fn filled(mut op: Op, fill: Fill, now: i64, store: &LogStore, at: Version) -> Op
 mod tests {
     use super::*;
     use crate::volume::Volume;
+    use fools_proto::wire::Question;
     use fools_store::ROOT_INO;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -417,13 +646,13 @@ mod tests {
 
     /// The hello of a memory with no past in machine `id`, for a session it has or for a new one.
     fn hello(conn: u64, id: &str, session: Option<u128>) -> Greeting {
-        Greeting { conn, mark: 0, who: machine(id), session, seen: 0, was: None }
+        Greeting { conn, mark: 0, who: machine(id), session, seen: 0, was: None, held: None }
     }
 
     /// The hello of a memory that was told `told` under the mark `under` and has seen `seen`; now in machine `id`, under `mark`.
     fn memory(conn: u64, id: &str, mark: u64, session: Option<u128>, seen: Seq, told: &Attached, under: u64) -> Greeting {
         let was = Was { volume: told.volume, machine: told.who.id.clone(), branch: told.branch, mark: under };
-        Greeting { conn, mark, who: machine(id), session, seen, was: Some(was) }
+        Greeting { conn, mark, who: machine(id), session, seen, was: Some(was), held: None }
     }
 
     async fn attached(volume: &Volume, greeting: Greeting) -> Attached {
@@ -440,6 +669,8 @@ mod tests {
     enum Asked {
         Hello(Greeting),
         Commit(u64, u64, Op),
+        /// By the connection, in the machine, for the captures of these.
+        Hold(u64, &'static str, &'static [&'static str]),
     }
 
     /// Queues jobs in order while nothing can commit, so that they become one batch.
@@ -457,6 +688,7 @@ mod tests {
                 match job {
                     Asked::Commit(conn, counter, op) => commit(&volume, conn, counter, op).await,
                     Asked::Hello(greeting) => volume.hello(greeting).await,
+                    Asked::Hold(conn, id, machines) => volume.hold(conn, machine(id), ids(machines), 10_000).await,
                 }
             }));
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -469,6 +701,210 @@ mod tests {
         }
         assert_eq!(volume.batches() - before, 1);
         said
+    }
+
+    fn ids(machines: &[&str]) -> Vec<String> {
+        machines.iter().map(|id| id.to_string()).collect()
+    }
+
+    /// The first hello of a copy of the memory that was told `told` and has seen `seen`, in machine `id`.
+    fn copy(conn: u64, id: &str, seen: Seq, told: &Attached) -> Greeting {
+        Greeting { held: told.held, ..memory(conn, id, 1, Some(told.session), seen, told, 0) }
+    }
+
+    /// Holds the branch of machine `id` by the connection `conn`, and gives the cut.
+    async fn held(volume: &Volume, conn: u64, id: &str, machines: &[&str], for_ms: u32) -> (Cut, BranchId) {
+        match volume.hold(conn, machine(id), ids(machines), for_ms).await {
+            (at, Ok(Reply::Held { token, branch })) => (Cut { token, at }, branch),
+            other => panic!("the hold was answered {other:?}"),
+        }
+    }
+
+    /// Three machines on the main branch with two files, and a hold for the captures of `a` and `b`.
+    /// Gives what the hellos of the three were answered during the hold.
+    async fn a_fleet_held(volume: &Volume) -> (Cut, [Attached; 3]) {
+        let a = attached(volume, hello(1, "a", None)).await;
+        attached(volume, hello(2, "b", None)).await;
+        attached(volume, hello(3, "c", None)).await;
+        commit(volume, 1, 1, create("one")).await.1.unwrap();
+        commit(volume, 2, 1, create("two")).await.1.unwrap();
+        let (cut, branch) = held(volume, 10, "a", &["a", "b"], 10_000).await;
+        assert_eq!((cut.at, branch), (2, BranchId::MAIN));
+        // What the hook before each capture asks. The third machine is none of the fleet's.
+        let a = attached(volume, hello(4, "a", Some(a.session))).await;
+        let b = attached(volume, hello(5, "b", None)).await;
+        let c = attached(volume, hello(6, "c", None)).await;
+        (cut, [a, b, c])
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_is_committed_on_a_held_branch_and_only_the_fleet_is_told_of_the_cut() {
+        let dir = Scratch::new("hold");
+        let volume = open(&dir.0.join("log"));
+        let (cut, [a, b, c]) = a_fleet_held(&volume).await;
+        assert_eq!((a.held, b.held, c.held), (Some(cut), Some(cut), None));
+        // Not done, told the version the branch is held at, and the connection may ask again.
+        assert_eq!(commit(&volume, 6, 1, create("late")).await, (2, Err(Refusal::Held)));
+        assert_eq!(commit(&volume, 4, 2, create("late")).await, (2, Err(Refusal::Held)));
+        // Reads are answered, from the version it is held at.
+        assert!(matches!(volume.read(BranchId::MAIN, Question::Getattr { ino: ROOT_INO }).await, (2, Ok(_))));
+        // A fork that is on a branch of its own is not held.
+        let aside = attached(&volume, memory(7, "aside", 1, None, 1, &c, 0)).await;
+        assert!(matches!(commit(&volume, 7, 1, create("aside")).await, (2, Ok(Reply::Committed { .. }))));
+        assert_eq!(aside.held, None);
+        // One hold of a branch at a time, and one of a connection.
+        assert!(matches!(volume.hold(11, machine("b"), ids(&["b"]), 100).await.1, Err(Refusal::Volume { errno: libc::EBUSY, .. })));
+        assert!(matches!(volume.hold(10, machine("aside"), ids(&["b"]), 100).await.1, Err(Refusal::Volume { errno: libc::EINVAL, .. })));
+        assert_eq!(volume.release(10).await, (2, Ok(Reply::Released { intact: true, told: ids(&["a", "b"]) })));
+        // Then the same operation, under its number, is done: the refusal left nothing of it.
+        assert!(matches!(commit(&volume, 6, 1, create("late")).await, (3, Ok(Reply::Committed { duplicate: false, .. }))));
+        assert!(matches!(volume.release(10).await.1, Err(Refusal::Volume { errno: libc::EINVAL, .. })));
+        // And a hello is told of no cut.
+        assert_eq!(attached(&volume, hello(8, "a", Some(a.session))).await.held, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_copies_of_a_fleet_go_on_together_on_one_branch_cut_where_it_was_held() {
+        let dir = Scratch::new("fleet");
+        let volume = open(&dir.0.join("log"));
+        let (cut, [a, b, c]) = a_fleet_held(&volume).await;
+        volume.release(10).await.1.unwrap();
+        commit(&volume, 6, 1, create("of-main")).await.1.unwrap();
+
+        let origin = Some(Version { branch: BranchId::MAIN, seq: 2 });
+        let a1 = attached(&volume, copy(20, "a1", 2, &a)).await;
+        let b1 = attached(&volume, copy(21, "b1", 2, &b)).await;
+        assert_ne!(a1.branch, BranchId::MAIN);
+        assert_eq!((a1.branch, a1.origin, a1.held), (b1.branch, origin, None));
+        assert_eq!(b1.origin, origin);
+        // What one writes the other has, and the main branch has not; nor they what it got since.
+        assert!(matches!(commit(&volume, 20, 9, create("of-a1")).await, (3, Ok(_))));
+        let has = |branch, name: &'static str| {
+            let volume = volume.clone();
+            async move { volume.read(branch, Question::Lookup { parent: ROOT_INO, name: name.into() }).await.1.is_ok() }
+        };
+        assert!(has(b1.branch, "of-a1").await && has(b1.branch, "two").await);
+        assert!(!has(b1.branch, "of-main").await && !has(BranchId::MAIN, "of-a1").await);
+
+        // The same hello again, its answer lost: the same place, and nothing more is made.
+        let branches = volume.store().await.branches().len();
+        assert_eq!(attached(&volume, copy(22, "a1", 2, &a)).await.branch, a1.branch);
+        assert_eq!(volume.store().await.branches().len(), branches);
+
+        // The points are started once more: the second copies have a universe of their own, together.
+        let a2 = attached(&volume, copy(23, "a2", 2, &a)).await;
+        let b2 = attached(&volume, copy(24, "b2", 2, &b)).await;
+        assert_eq!((a2.branch, a2.origin), (b2.branch, origin));
+        assert!(a2.branch != a1.branch && a2.branch != BranchId::MAIN);
+        // An operation that was under way in `a` at its capture is done once in each universe.
+        assert!(matches!(commit(&volume, 22, 7, create("under-way")).await, (4, Ok(Reply::Committed { duplicate: false, .. }))));
+        assert!(matches!(commit(&volume, 23, 7, create("under-way")).await, (3, Ok(Reply::Committed { duplicate: false, .. }))));
+
+        // A copy that has seen less than the cut, or more, or that was told of none, is a fork like any other.
+        let early = attached(&volume, copy(25, "early", 1, &a)).await;
+        let late = attached(&volume, copy(26, "late", 3, &b)).await;
+        let untold = attached(&volume, copy(27, "untold", 2, &c)).await;
+        let own: HashSet<BranchId> = [early.branch, late.branch, untold.branch, a1.branch, a2.branch, BranchId::MAIN].into();
+        assert_eq!(own.len(), 6);
+        assert_eq!((early.origin.unwrap().seq, late.origin.unwrap().seq, untold.origin), (1, 3, origin));
+        let _ = cut;
+
+        // A fork of a member is cut from the universe, and a member's later hellos find it there.
+        let after = attached(&volume, memory(28, "a1", 1, Some(a1.session), 4, &a1, 1)).await;
+        assert_eq!((after.branch, after.origin), (a1.branch, origin));
+        let child = attached(&volume, memory(29, "child", 2, None, 4, &a1, 1)).await;
+        assert_eq!(child.origin, Some(Version { branch: a1.branch, seq: 4 }));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_started_again_finds_every_member_in_its_universe() {
+        let dir = Scratch::new("fleet-again");
+        let path = dir.0.join("log");
+        let volume = open(&path);
+        let (_, [a, b, _]) = a_fleet_held(&volume).await;
+        // The host ends during the hold: the copies are placed by one that never held anything.
+        drop(volume);
+        let volume = open(&path);
+        let a1 = attached(&volume, copy(1, "a1", 2, &a)).await;
+        let b1 = attached(&volume, copy(2, "b1", 2, &b)).await;
+        assert_eq!(a1.branch, b1.branch);
+        commit(&volume, 1, 9, create("of-a1")).await.1.unwrap();
+        drop(volume);
+        let volume = open(&path);
+        let origin = Some(Version { branch: BranchId::MAIN, seq: 2 });
+        // A daemon started anew in a member, with no past; a member's memory; and its first hello once more.
+        let new = attached(&volume, hello(1, "b1", None)).await;
+        assert_eq!((new.branch, new.origin), (a1.branch, origin));
+        assert_eq!(attached(&volume, memory(2, "a1", 1, Some(a1.session), 3, &a1, 1)).await.branch, a1.branch);
+        assert_eq!(attached(&volume, copy(3, "a1", 2, &a)).await.branch, a1.branch);
+        // Which memories have a copy in the universe is in the log too: another copy of `a` is not put there.
+        let a2 = attached(&volume, copy(4, "a2", 2, &a)).await;
+        assert!(a2.branch != a1.branch && a2.origin == origin);
+        // Main, the volume's name, two universes and three marks.
+        assert_eq!(volume.store().await.branches().len(), 7);
+        let report = crate::check::check(&*volume.store().await).unwrap();
+        assert!(report.sound(), "{:?}", report.faults);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hold_is_cut_after_all_that_was_let_in_before_it() {
+        let dir = Scratch::new("hold-batch");
+        let volume = open(&dir.0.join("log"));
+        let a = attached(&volume, hello(1, "a", None)).await;
+        attached(&volume, hello(2, "b", None)).await;
+        let jobs = vec![
+            Asked::Commit(1, 1, create("before")),
+            Asked::Commit(2, 1, create("before-too")),
+            Asked::Hold(10, "a", &["a", "b"]),
+            Asked::Commit(2, 2, create("after")),
+            Asked::Hello(hello(3, "a", Some(a.session))),
+        ];
+        let said = in_one_batch(&volume, jobs).await;
+        assert!(matches!(said[1], (2, Ok(Reply::Committed { .. }))), "{said:?}");
+        // The cut is at the version of the last operation before the hold, and a member is told that one.
+        assert!(matches!(said[2], (2, Ok(Reply::Held { branch: BranchId::MAIN, .. }))), "{said:?}");
+        assert_eq!(said[3], (2, Err(Refusal::Held)));
+        let (2, Ok(Reply::Hello(told))) = &said[4] else { panic!("{said:?}") };
+        assert_eq!(told.held.map(|cut| cut.at), Some(2));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hold_ends_by_itself_or_with_its_connection_and_says_so() {
+        let dir = Scratch::new("hold-ends");
+        let volume = open(&dir.0.join("log"));
+        let a = attached(&volume, hello(1, "a", None)).await;
+        // No daemon of that machine has said hello: there is no branch to hold.
+        assert!(matches!(volume.hold(10, machine("nobody"), ids(&["a"]), 100).await.1, Err(Refusal::Volume { errno: libc::ENOTCONN, .. })));
+        assert!(matches!(volume.hold(10, machine("a"), Vec::new(), 100).await.1, Err(Refusal::Volume { errno: libc::EINVAL, .. })));
+
+        held(&volume, 10, "a", &["a"], 60).await;
+        assert_eq!(commit(&volume, 1, 1, create("x")).await.1, Err(Refusal::Held));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        // Its time is over: operations are done again, a hello is told of no cut, and the release says it broke.
+        assert!(matches!(commit(&volume, 1, 1, create("x")).await, (1, Ok(_))));
+        assert_eq!(attached(&volume, hello(2, "a", Some(a.session))).await.held, None);
+        assert_eq!(volume.release(10).await, (0, Ok(Reply::Released { intact: false, told: Vec::new() })));
+
+        // A hold whose time ran out and that nobody released is no hold: another can be asked for.
+        held(&volume, 11, "a", &["a"], 60).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        held(&volume, 12, "a", &["a"], 10_000).await;
+        assert_eq!(commit(&volume, 2, 2, create("y")).await.1, Err(Refusal::Held));
+        // Its connection ends, and the hold with it.
+        volume.gone(12).await;
+        assert!(matches!(commit(&volume, 2, 2, create("y")).await, (2, Ok(_))));
+        // The longest hold is 20 s, whatever is asked for.
+        held(&volume, 13, "a", &["a"], u32::MAX).await;
+        volume.release(13).await.1.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_machine_has_an_id_that_reads_as_a_fleets_key() {
+        let dir = Scratch::new("fleet-ids");
+        let volume = open(&dir.0.join("log"));
+        for id in ["fleet:x", "member:x", "fleet:00000000000000000000000000000001:0"] {
+            assert!(matches!(volume.hello(hello(1, id, None)).await.1, Err(Refusal::Unplaced(_))), "{id}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
