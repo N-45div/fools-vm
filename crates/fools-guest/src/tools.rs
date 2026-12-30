@@ -1,14 +1,18 @@
 //! Programs the experiments run inside a machine, where busybox has nothing that
 //! would do: `hold` keeps a file open and in use, `bench` times reads. And one that
 //! is no experiment's alone: `cut` holds the machine's branch of the volume still
-//! while a fleet of machines is captured.
+//! while a fleet of machines is captured. `witness` writes and reads on the volume
+//! and keeps a journal of what it was answered, for `fools-host history`; `appends`
+//! times appends.
 
 use crate::clock;
+use crate::comeback::Restored;
 use crate::link::Link;
 use anyhow::{Context, Result};
 use fools_proto::wire::{Question, Reply, MAX_HOLD_MS};
+use fools_proto::witness::{self, Entry, LINE};
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -97,6 +101,111 @@ pub fn cut(host: SocketAddr, seconds: f64, file: &Path, machines: Vec<String>) -
     let Ok(Reply::Released { intact, told }) = answer.body else { anyhow::bail!("the release was answered {:?}", answer.body) };
     println!("released intact={intact} told={} after={}ms", told.join(","), begun.elapsed().as_millis());
     Ok(())
+}
+
+/// After how many appends the witness reads the other file.
+const EVERY: u64 = 4;
+
+/// Appends numbered lines to `file` on the volume through one handle, reads `other` to its end
+/// after every fourth, and writes what each call returned to `journal`, which is on the
+/// machine's own disk: see `fools_proto::witness`. It rests `rest` after a line. When `stop`
+/// is there it reads its own file whole, says so in the journal, and ends.
+///
+/// The tag of its lines is drawn anew when the machine's memory was carried on, which it
+/// sees as `/sys/kernel/virtax/restored` changing; where that cannot be read it has one tag.
+pub fn witness(file: &Path, journal: &Path, other: &Path, stop: &Path, rest: Duration) -> Result<()> {
+    let mut journal = OpenOptions::new().create(true).append(true).open(journal).with_context(|| format!("cannot open {}", journal.display()))?;
+    let mut note = move |entry: Entry| journal.write_all(entry.text().as_bytes()).context("cannot write the journal");
+    let lines = OpenOptions::new().create(true).append(true).open(file).with_context(|| format!("cannot open {}", file.display()))?;
+    let restored = Restored::open().ok();
+    let epoch = || restored.as_ref().map(Restored::read);
+    // A tag is of this memory alone: what the kernel gives, which a copy of the memory might
+    // give its sibling too, with the clock and what the machine says of its memory.
+    let draw = |memory: &Option<String>| -> Result<u64> {
+        let mut bytes = [0; 8];
+        File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        let mixed = witness::hash_on(u64::from_le_bytes(bytes), &clock::wall().to_le_bytes());
+        Ok(witness::hash_on(mixed, memory.as_deref().unwrap_or("").as_bytes()))
+    };
+    let mut memory = epoch();
+    let mut tag = draw(&memory)?;
+    note(Entry::Tag(tag))?;
+    // The other file as far as it was read: its end, its last line, and the hash of it all.
+    let (mut theirs, mut end, mut last, mut hash) = (None::<File>, 0u64, [0u8; LINE], witness::HASH_OF_NOTHING);
+    let mut n = 0u64;
+    while !stop.exists() {
+        let now = epoch();
+        if now != memory {
+            memory = now;
+            tag = draw(&memory)?;
+            note(Entry::Tag(tag))?;
+        }
+        n += 1;
+        let line = witness::line(n, tag);
+        match (&lines).write(&line) {
+            Ok(wrote) if wrote == LINE => note(Entry::Wrote(n))?,
+            Ok(_) => note(Entry::Failed(n, 0))?,
+            Err(error) => note(Entry::Failed(n, error.raw_os_error().unwrap_or(0)))?,
+        }
+        if n.is_multiple_of(EVERY) {
+            if theirs.is_none() {
+                theirs = File::open(other).ok();
+            }
+            if let Some(theirs) = &theirs {
+                // Whole lines only: the file grows by one line in one operation, so a read ends on one.
+                let mut bytes = vec![0; 64 * LINE];
+                let reached = loop {
+                    match theirs.read_at(&mut bytes, end) {
+                        Ok(got) if got >= LINE => {
+                            let whole = got - got % LINE;
+                            last.copy_from_slice(&bytes[whole - LINE..whole]);
+                            hash = witness::hash_on(hash, &bytes[..whole]);
+                            end += whole as u64;
+                        }
+                        Ok(_) => break true,
+                        // A read that failed found no end: nothing is said of it.
+                        Err(_) => break false,
+                    }
+                };
+                if reached && end > 0 {
+                    let (count, theirs) = witness::read(&last).unwrap_or((0, 0));
+                    note(Entry::Read(end, count, theirs, hash))?;
+                }
+            }
+        }
+        if !rest.is_zero() {
+            std::thread::sleep(rest);
+        }
+    }
+    // Its own file, whole, through the mount; again for a while if the host service is away.
+    let mut tries = 0;
+    let whole = loop {
+        let mut whole = Vec::new();
+        match File::open(file).and_then(|mut file| file.read_to_end(&mut whole)) {
+            Ok(_) => break whole,
+            Err(error) if tries == 60 => return Err(error).with_context(|| format!("cannot read {} again", file.display())),
+            Err(_) => std::thread::sleep(Duration::from_secs(1)),
+        }
+        tries += 1;
+    };
+    note(Entry::End { n, length: whole.len() as u64, hash: witness::hash(&whole) })?;
+    Ok(())
+}
+
+/// Times `count` appends of one line to `path`, each made safe with `fsync` if `sync`: on the
+/// volume an append is safe when it returns, on a machine's own disk only after that call.
+pub fn appends(path: &Path, count: usize, sync: bool) -> Result<String> {
+    let file = OpenOptions::new().create(true).append(true).open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let mut n = 0;
+    let times = time(count, || {
+        n += 1;
+        (&file).write_all(&witness::line(n, 0))?;
+        if sync {
+            file.sync_data()?;
+        }
+        Ok(())
+    })?;
+    Ok(format!("{} {}{}", path.display(), summary(times), if sync { " fsync" } else { "" }))
 }
 
 fn once(file: &File, count: u64) -> std::io::Result<()> {
