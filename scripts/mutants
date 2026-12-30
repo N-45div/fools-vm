@@ -1036,6 +1036,118 @@ mutant universe-cut-at-the-tip committer.rs \
     'None => match store.branch(cut.branch, cut.seq, &universe.key()) {' \
     'None => match store.branch(cut.branch, tip(store, cut.branch), &universe.key()) {'
 
+# ---- history.rs: the journals of the witnesses, held to the log ----
+
+# Counts that do not go up pass: two machines appending to one file.
+mutant history-numbers-unchecked history.rs \
+    'if count <= highest {' \
+    'if count <= highest && count > highest {'
+
+# A count left out of the file with no entry in the journal passes.
+mutant history-gap-unchecked history.rs \
+    'if !told.contains_key(&left_out) {' \
+    'if !told.contains_key(&left_out) && told.is_empty() {' \
+    'expected: a journal that reads has every count up to its last, so a count is left out with no entry only above that, where the line after it is told as unacked'
+
+# An append that returned and has no line is not lost.
+mutant history-lost-unchecked history.rs \
+    '.filter(|(_, &(returned, _))| returned)' \
+    '.filter(|(_, &(returned, _))| returned && told.is_empty())'
+
+# A line nobody was told of passes.
+mutant history-unacked-unchecked history.rs \
+    'match told.get(&count) {' \
+    'match told.get(&count).or(Some(&(true, written))) {'
+
+# A line with another tag than its witness wrote it with passes.
+mutant history-written-tag-unchecked history.rs \
+    'Some(&(_, tag)) if tag != written => {' \
+    'Some(&(_, tag)) if tag != written && told.is_empty() => {'
+
+# The first line a copy wrote itself is not held to its own tags: the one after the capture.
+mutant history-first-own-line-unchecked history.rs \
+    'if count > before && !tags.contains(&written) {' \
+    'if count > before + 1 && !tags.contains(&written) {'
+
+# The hash the witness read at its end is not compared, only the length.
+mutant history-end-hash-unchecked history.rs \
+    'Some((_, length, hash)) if length == bytes.len() as u64 && hash == witness::hash(&bytes) => {}' \
+    'Some((_, length, hash)) if length == bytes.len() as u64 && (hash == witness::hash(&bytes) || length > 0) => {}'
+
+mutant history-stale-read-unchecked history.rs \
+    'if end < least {' \
+    'if end < least && least == 0 {'
+
+mutant history-read-ahead-unchecked history.rs \
+    '} else if end > most {' \
+    '} else if end > most && most == 0 {'
+
+# A copy's read is not held to the cut of its branch: one from before it passes.
+mutant history-read-below-the-cut history.rs \
+    '.unwrap_or(0).max(cut);' \
+    '.unwrap_or(0);'
+
+# Only the last line of what was read is compared, not the hash of it all.
+mutant history-read-hash-unchecked history.rs \
+    'witness::hash(read) != hash || ' \
+    ''
+
+# The reads of a copy that is alone may end at more than one place.
+mutant history-read-moved-unchecked history.rs \
+    '.filter(|&&(_, end, ..)| end != first)' \
+    '.filter(|&&(_, end, ..)| end != first && end == 0)'
+
+# An append done before the cut is counted as under way at the capture.
+mutant history-under-way-at-the-cut history.rs \
+    'is_some_and(|made| made > cut)' \
+    'is_some_and(|made| made >= cut)'
+
+# Two machines may draw one tag.
+mutant history-tags-shared history.rs \
+    '.filter(|&other| other != machine.id)' \
+    '.filter(|&other| other != machine.id && other.is_empty())'
+
+# Two fleets of the manifest may be one world.
+mutant history-fleets-in-one-world history.rs \
+    'if let Some(other) = seen.insert(branch, fleet) {' \
+    'if let Some(other) = seen.insert(branch, fleet).filter(|other| other.is_empty()) {'
+
+# The copies of one fleet may be in two worlds.
+mutant history-fleet-split history.rs \
+    'if first != place.branch {' \
+    'if first != place.branch && fleet.is_empty() {'
+
+# A copy's branch may be cut from another branch than its parent's.
+mutant history-cut-from-anywhere history.rs \
+    'if parents.is_some() && from != parents =>' \
+    'if parents.is_none() && from != parents =>'
+
+# A fleet's mark may name another parent than the machine was started from.
+mutant history-mark-of-another-parent history.rs \
+    'if place.of.as_deref() != Some(parent.as_str()) =>' \
+    'if place.of.is_none() =>'
+
+mutant history-manifest-twice history.rs \
+    'if by_id.insert(&machine.id, machine).is_some() {' \
+    'if by_id.insert(&machine.id, machine).is_some() && machines.is_empty() {'
+
+mutant history-journal-without-first-tag history.rs \
+    'if !matches!(all.first(), Some(Entry::Tag(_))) {' \
+    'if all.is_empty() {'
+
+# A count may be said twice in a journal.
+mutant history-journal-count-twice history.rs \
+    'if !tagged || n != last + 1 || n >= 10_000_000_000' \
+    'if !tagged || n > last + 1 || n + 1 < last || n >= 10_000_000_000'
+
+mutant history-journal-end-count-unchecked history.rs \
+    'Entry::End { n, .. } if n != last =>' \
+    'Entry::End { n, .. } if n != last && n == 0 =>'
+
+mutant history-journal-after-end history.rs \
+    'if ended {' \
+    'if ended && all.is_empty() {'
+
 crate=fools-guest
 
 mutant cut-not-said-in-the-hello client.rs \
