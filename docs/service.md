@@ -17,6 +17,8 @@ from then on neither sees what the other does.
 | `fools-host/src/volume.rs` | The store behind a lock; the volume's name; answers reads |
 | `fools-host/src/committer.rs` | The one thread that writes: it gives the sessions, says which connection may speak, and which branch a machine is on |
 | `fools-host/src/check.rs` | `fools-host check LOG`: reads a copy of the log again |
+| `fools-host/src/history.rs` | `fools-host history LOG DIR`: holds what programs in the machines were told to the log |
+| `fools-proto/src/witness.rs` | The lines a witness appends, and the journal it keeps of what it was told |
 | `fools-guest/src/link.rs` | One connection, from the daemon's side |
 | `fools-guest/src/client.rs` | The volume over such connections: retries, `seen`, the session |
 | `fools-guest/src/comeback.rs` | The page in which virtax tells a memory that it was carried on |
@@ -371,6 +373,52 @@ It does not show:
 - that everything a program was told is in the log. The tests that compare a log
   with what the clients were told show that; the recount knows no client.
 
+## The history
+
+The recount knows no client. `fools-host history LOG DIR` is the other half: it holds
+what programs in the machines were told, to what the log has.
+
+A **witness** runs in each machine (`fools-guest witness FILE JOURNAL OTHER STOP
+REST_US`). It appends lines of 28 bytes to its own file in the volume through one
+open handle, each with a count and a tag that it draws anew whenever its memory is
+carried on, and on every fourth append it reads another machine's file to its end.
+What it was told goes to a journal on the machine's own disk, which a fork carries
+with it: the tag, each append that returned or failed, each read's end with the
+hash of all it had read, and at the stop the length and hash of its own file. DIR
+has the journals and a manifest that says, for each machine, which machine it was
+started from a point of, and which start of a fleet it belongs to.
+
+The check finds where the log has each machine and holds fourteen kinds of fault to
+it; the head of `history.rs` says each exactly. In short: a copy is on the branch
+or in the world the run put it in, cut from its parent's; a file's counts go up
+with none left out; every line has the tag its own witness wrote it with; every
+line was told to its witness, and every append that returned is there, also those
+a copy's memory came with; the end the witness read is the log's; a read ended
+between the other file's size at the reader's own append before it (or at the cut,
+if later) and at its own append after it, with the log's bytes; the reads of a
+copy that is alone all ended at one place; no two machines drew one tag; every
+machine appended and every copy read; every journal reads. It ends with 0 only if
+it found none.
+
+It says how many copies were **captured with an append under way**: the last line
+the copy's memory knew of was appended on the copy's own branch, above the cut,
+because its daemon sent again what the captured memory was still waiting for.
+
+What it is not: it reads the log through the store's own code, as the recount
+does. A read is held only at its end and by its hash, between two of the reader's
+own appends: it is no test of every interleaving. A call that failed with `EIO` may
+or may not have been done, and either passes. It does not read the log's records
+one by one to see that nothing but appends was done to a file. Which start of a
+fleet a copy belongs to is the run's word in the manifest; the experiment starts a
+fleet's worlds one after the other so that this is known.
+
+## The switch
+
+`plain: true` in the host's configuration gives every machine the main branch: a
+fork then shares the volume with the machine it is a copy of, as on a plain network
+share. It is there for one reason, to show that the history check fails when the
+branching is taken away. The service says so in its log when it starts with it.
+
 ## Fencing
 
 The store keeps no trace of an operation it refused. So this could happen: a
@@ -491,6 +539,13 @@ machine is on is in the log.
   while machines wrote without rest. With the worker's own second or two before it
   starts the service again, a writer was up to 12.8 s without the host. A daemon
   waits 30 s for the host; past that its programs get `EIO`.
+- **A long log in little memory.** Nothing is cut short or folded yet: the host
+  holds every version. On 2026-12-30 it held 703 MB for 146 thousand commits, 5 kB a
+  commit, with 117 bytes a commit in the log. A log of 1.16 million commits (465 MB)
+  opened in 24 s, and its recount took 232 s; run beside the service holding that
+  same log, on a host of 16 GB, the recount had 7.2 GB when the kernel ended it for
+  want of memory, and one of the cluster's machines with it. The proof run below is
+  on a new log for that reason.
 - **Joining branches.** A fork's changes stay on its branch. Nothing brings them back
   to its parent, and no branch is ever removed.
 - **Speed over many files at once in one machine.** A daemon has one connection and
@@ -645,6 +700,59 @@ machine is on is in the log.
   7, 12). *Does not show:* a fleet of more than two, a hold that runs out on the
   cluster, a host killed during a hold on the cluster, more than one worker; the
   second and third are tried in one process only.
+- **The proof run** (`scripts/experiments/11-proof.sh`, 2026-12-30, virtax 0.1.26,
+  one worker, protocol 5). Seven rounds, each with two machines whose witnesses
+  write and read each other's files, forked while they write: 12 copies of single
+  machines started in parallel, a chain of forks four deep with two copies at each
+  level, a fleet held, captured and started as two worlds, and two copies of a
+  fleet's copy. One round hibernates and wakes a fork, one kills `fools-host`. At
+  the end the recount and the history check read a copy of the log. *Shows,* in the
+  run on a new log: 168 copies from 56 captures, every one started; 182 machines;
+  **147 copies captured with an append under way**; 144,041 appends that returned
+  and none that failed, 35,081 reads of which 12,417 had to give one size exactly,
+  553,106 lines read back; **no fault** in 4.1 s; the recount sound, 184 branches
+  and 144,210 commits in 3.1 s; a capture took 97 to 623 ms (median 255), a start
+  294 to 2,368 ms (median 779), a fleet's hold 233 to 548 ms; after the kill the
+  witnesses wrote again within 9 s. The run before it, on the log all earlier days
+  wrote to (1.16 million commits at its end), was checked afterwards with the
+  service on another log: 234,808 appends, 57,479 reads, 145 of 168 copies with an
+  append under way, no fault, the recount sound with 489 branches. **Runs that
+  failed, and what they showed:** the first full run lost every fleet after the
+  kill, because the holder's daemon had not come back when the hold was asked; the
+  script asks only once it has. The first checker passed that run though twenty
+  copies were not where the manifest said: it did not look at placement. Two readers
+  found that and more gaps by reading, and the checker was written again.
+  *Does not show:* more than one worker, a fleet of more than two, a kill during a
+  hold, messages between machines outside the volume, or anything the list under
+  "The history" leaves out.
+- **The same with the branching off** (`11-proof.sh` with `plain`, the service
+  started with `plain: true` on an empty log). One round, 12 copies, 11,300
+  appends. The recount finds the log sound, as it is: two branches, every record
+  in order. The history check says **NOT SOUND, 111,378 faults**: 12 copies with no
+  branch, 63,271 counts out of order, 29,451 lines with another machine's tag,
+  15,029 lines nobody was told of, 12 wrong ends, 1,804 reads ahead and 1,799 that
+  moved. The count is per machine reading a shared file, so one line is counted
+  more than once; what matters is that the check is not one that always passes.
+- **Planted histories** (`fools-host/tests/history.rs`, 28 tests). A simulated run
+  over the store in memory builds a good history with a fork captured with an
+  append under way and a fleet started twice, and the check must count it exactly;
+  then one test for each fault planted in the log, the journal or the manifest: a
+  dropped append, a cut too early, a foreign line, an unanswered one, two writers,
+  reads served from the wrong branch or from below the cut, wrong bytes before a
+  right last line, a fork left on the main branch or cut from the wrong one, fleets
+  split, exchanged or merged, a mark that names another parent, a tag drawn twice,
+  a machine that tested nothing, journals that do not read. 23 planted bugs in the
+  checker itself were added to the list (207 in all): 22 are caught, and one
+  survives for a reason the script gives.
+- **What it costs** (`scripts/experiments/12-cost.sh`, same day and host, one run).
+  2,000 appends of 28 bytes, one after the other: through the volume 1.29 ms at the
+  median (0.51 least, 8.7 at the 99th of a hundred); to the machine's own disk with
+  `fdatasync` after each 0.63 ms (0.24, 11.2); to its own disk not made safe under
+  a microsecond. An append to the volume is in the host's log and synced before it
+  returns, so the middle one is the fair comparison: about twice. A copy of a
+  machine with the volume started in 427 ms at the median of five, and one of a
+  machine without the service in 137 ms: the hooks and the daemon's hello are in
+  the difference. Memory and the time to open a log are under "Not guaranteed".
 - **On a cluster** (`scripts/experiments/7-share.sh`, `8-restart.sh`; virtax 0.1.22,
   one worker, run once each on 2026-12-27). *Shows:* two machines share files both
   ways through a shell: create, append, rename, truncate, remove, a 20 MB file from
