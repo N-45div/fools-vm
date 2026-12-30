@@ -5,10 +5,12 @@
 //! * [`daemon`]: Foolscap's own calls on the guest daemon.
 //! * [`wire`]: the messages between a guest daemon and its host service.
 //!   [`codec`]: their bytes. [`errno`]: what a refusal of the store is to a program.
+//! * [`witness`]: the lines and the journal of the program the proof run puts in machines.
 
 pub mod codec;
 pub mod errno;
 pub mod wire;
+pub mod witness;
 
 /// Generated from virtax's `guest/init/proto` (vendored).
 #[allow(clippy::all, clippy::pedantic)]
