@@ -17,6 +17,7 @@ pub mod check;
 pub mod committer;
 pub mod flags;
 pub mod fleet;
+pub mod history;
 mod log;
 pub mod server;
 pub mod tree;

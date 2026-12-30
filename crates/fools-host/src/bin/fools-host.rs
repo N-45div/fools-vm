@@ -1,6 +1,7 @@
 //! fools-host: the process a virtax worker runs for `[[cluster.host_services]]`.
 //! `fools-host check LOG` instead reads a copy of a volume's log and says whether it is sound,
-//! and `fools-host tree LOG` shows its branches as a tree.
+//! `fools-host tree LOG` shows its branches as a tree, and `fools-host history LOG DIR` holds
+//! the journals of the witnesses in DIR to it.
 
 use anyhow::{Context, Result};
 use fools_host::flags::{Config, Flags};
@@ -20,6 +21,12 @@ async fn main() -> Result<()> {
             return fools_host::tree::run(std::path::Path::new(log));
         }
     }
+    if let [word, log, dir] = arguments.as_slice() {
+        if word == "history" {
+            let sound = fools_host::history::run(std::path::Path::new(log), std::path::Path::new(dir))?;
+            std::process::exit(i32::from(!sound));
+        }
+    }
     let flags = Flags::parse(arguments.into_iter())?;
     let text = std::fs::read_to_string(&flags.config).with_context(|| format!("cannot read {}", flags.config.display()))?;
     let config = Config::parse(&text)?;
@@ -27,9 +34,12 @@ async fn main() -> Result<()> {
     if let Some(directory) = path.parent() {
         std::fs::create_dir_all(directory).with_context(|| format!("cannot make {}", directory.display()))?;
     }
-    let volume = Volume::open(&path).with_context(|| format!("cannot open the volume at {}", path.display()))?;
+    let volume = Volume::open_as(&path, config.plain).with_context(|| format!("cannot open the volume at {}", path.display()))?;
     let found = volume.recovery();
     println!("fools-host serves {}: {} commits, {} bytes of a torn end cut off", path.display(), found.commits, found.truncated_bytes);
+    if config.plain {
+        println!("fools-host gives every machine the main branch: a fork shares it with the machine it is a copy of (plain)");
+    }
     let listener =
         TcpListener::bind((flags.listen, config.port)).await.with_context(|| format!("cannot listen on {}:{}", flags.listen, config.port))?;
     println!("fools-host {} listens on {}", env!("CARGO_PKG_VERSION"), listener.local_addr()?);
