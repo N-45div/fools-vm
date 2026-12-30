@@ -197,6 +197,8 @@ pub struct Committer {
     holds: HashMap<BranchId, Hold>,
     /// Until when a branch whose hold was ended is not held again, see [`REST`].
     rests: HashMap<BranchId, Instant>,
+    /// Branching switched off, for the baseline: see `flags::Config`.
+    plain: bool,
     /// The time of the round at hand: a hold is in force for all of a round or for none of it.
     now: Instant,
 }
@@ -257,8 +259,15 @@ impl Committer {
             taken,
             holds,
             rests: HashMap::new(),
+            plain: false,
             now: Instant::now(),
         }
+    }
+
+    /// With `plain`, every machine is given the main branch. See `flags::Config`.
+    pub fn plain(mut self, plain: bool) -> Self {
+        self.plain = plain;
+        self
     }
 
     /// Until every sender of jobs is gone.
@@ -491,6 +500,9 @@ impl Committer {
 
     /// Where a memory belongs that now runs in the machine `who`.
     fn place(&mut self, store: &mut LogStore, mark: u64, who: &Who, seen: Seq, was: Option<Was>, held: Option<Cut>) -> Result<Place, Refusal> {
+        if self.plain {
+            return Ok((BranchId::MAIN, None));
+        }
         // A daemon with no past: new, or started again after a crash.
         let Some(was) = was else { return Ok(self.recorded(&who.id)) };
         let stranded = |why: String| {

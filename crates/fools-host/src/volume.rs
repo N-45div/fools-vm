@@ -77,6 +77,11 @@ impl Volume {
     /// Opens the log at `path`, made if missing, and starts its committer, which
     /// ends once every copy of this is dropped. Blocks.
     pub fn open(path: &Path) -> fools_store::Result<Self> {
+        Self::open_as(path, false)
+    }
+
+    /// Opens the volume; with `plain`, as one that gives no fork a branch. See `flags::Config`.
+    pub fn open_as(path: &Path, plain: bool) -> fools_store::Result<Self> {
         let mut store = LogStore::open(path)?;
         let recovery = store.recovery();
         let id = identity(&mut store)?;
@@ -87,7 +92,7 @@ impl Volume {
         let store = Arc::new(RwLock::new(store));
         let batches = Arc::default();
         let (jobs, waiting) = mpsc::channel(WAITING);
-        let committer = Committer::new(Arc::clone(&store), Arc::clone(&batches), branches, id, first);
+        let committer = Committer::new(Arc::clone(&store), Arc::clone(&batches), branches, id, first).plain(plain);
         std::thread::Builder::new().name("committer".into()).spawn(move || committer.run(waiting))?;
         Ok(Self { store, jobs, batches, recovery, id })
     }

@@ -35,11 +35,15 @@ pub struct Config {
     pub port: u16,
     /// The volume's log. A relative path starts at the directory the config file is in.
     pub store: PathBuf,
+    /// Branching switched off: every machine is on the main branch, a fork with the machine
+    /// it is a copy of, as on a file system that knows nothing of forks. For the baseline
+    /// the proof run is compared with; never for a volume that is to be kept.
+    pub plain: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { port: fools_proto::wire::PORT, store: "store/volume.log".into() }
+        Self { port: fools_proto::wire::PORT, store: "store/volume.log".into(), plain: false }
     }
 }
 
