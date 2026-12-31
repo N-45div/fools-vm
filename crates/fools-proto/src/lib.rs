@@ -6,9 +6,11 @@
 //! * [`wire`]: the messages between a guest daemon and its host service.
 //!   [`codec`]: their bytes. [`errno`]: what a refusal of the store is to a program.
 //! * [`witness`]: the lines and the journal of the program the proof run puts in machines.
+//! * [`handoff`]: a team of programs that hand tasks to each other over the volume.
 
 pub mod codec;
 pub mod errno;
+pub mod handoff;
 pub mod wire;
 pub mod witness;
 
