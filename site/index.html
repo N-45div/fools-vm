@@ -179,6 +179,10 @@
           </div>
         </div>
         <p>The controls have to fail, or the experiment does. The agents follow a rule and ask no model, because what is tested is the folder.</p>
+        <p>
+          Run again since, with teams of three, teams of eight, and twelve teams from one point: 28 copied teams, 28,000 tasks, none
+          lost and none doubled. The raw logs are in the repository, and <code>scripts/recount</code> counts them again with Python alone.
+        </p>
       </section>
 
       <section id="how">
@@ -234,7 +238,7 @@ after=1451ms</pre>
         <p style="margin-top: var(--line)">
           What it costs, at the median: an append that is safe on the server's disk takes 1.29 ms, against 0.63 ms on the machine's
           own disk. A copy starts in 427 ms, against 137 ms without the folder. To fork three machines, writes were
-          held for 0.7 to 1.6&nbsp;s, and once for 3.3&nbsp;s.
+          held for 0.7 to 1.6&nbsp;s, and once for 3.3&nbsp;s; for a team of eight, up to 4.4&nbsp;s.
         </p>
       </section>
 
@@ -243,7 +247,7 @@ after=1451ms</pre>
         <ul class="limits">
           <li><b>No merge.</b> A fork's changes stay on its branch. You choose a world; nothing joins two.</li>
           <li><b>Only the folder is cut at one version.</b> Messages between machines over the network are not, and an agent that is forked while it waits for a model's answer has to ask again.</li>
-          <li><b>One server, and teams of three.</b> Larger teams were not tried. All of it was measured on one virtax 0.1.26 worker.</li>
+          <li><b>One server.</b> The folder belongs to the worker that serves it, and all of it was measured on one. The largest tries were a team of eight, and twelve teams from one point.</li>
           <li><b>Old versions are kept for good.</b> Nothing is folded away yet, so a long log takes memory and time to read again.</li>
         </ul>
       </section>
