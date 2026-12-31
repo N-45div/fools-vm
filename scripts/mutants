@@ -1,11 +1,13 @@
 #!/bin/bash
 # Plants known bugs in a copy of the crates, one at a time, and reports whether
 # the tests notice. A bug in the store is run against the store's tests, one in
-# the service against those of the protocol, the host and the guest. The real
-# tree is only read. The guest's tests need /dev/fuse to notice all.
+# the service against those of the protocol, the host and the guest, and one in
+# what reads the journals of a run against the tests that use it: nothing else
+# calls it. The real tree is only read. The guest's tests need /dev/fuse to
+# notice all.
 #
 #   scripts/mutants              every mutant
-#   scripts/mutants store        those of the store; `service` the others
+#   scripts/mutants store        those of the store; or `service`, or `checkers`
 #   scripts/mutants NAME...      only these
 #   scripts/mutants --list       their names
 #
@@ -1038,6 +1040,8 @@ mutant universe-cut-at-the-tip committer.rs \
 
 # ---- history.rs: the journals of the witnesses, held to the log ----
 
+suite=checkers
+
 # Counts that do not go up pass: two machines appending to one file.
 mutant history-numbers-unchecked history.rs \
     'if count <= highest {' \
@@ -1148,7 +1152,7 @@ mutant history-journal-after-end history.rs \
     'if ended {' \
     'if ended && all.is_empty() {'
 
-crate=fools-guest
+suite=service crate=fools-guest
 
 mutant cut-not-said-in-the-hello client.rs \
     '(own.was.clone(), own.held)' \
@@ -1162,6 +1166,157 @@ mutant cut-not-forgotten client.rs \
     'locked(&self.own).held = None;' \
     'let _ = &self.own;'
 
+# ---- the handoff check: handoffs.rs, and the team it holds to the law ----
+
+suite=checkers crate=fools-host
+
+mutant handoffs-lost-at-the-cut-untold handoffs.rs \
+    'faults.add("cut-lost", ||' \
+    'let _ = ("cut-lost", ||'
+
+mutant handoffs-call-is-nowhere handoffs.rs \
+    'at(line.task, At::Call, me);' \
+    ''
+
+mutant handoffs-call-also-on-the-volume handoffs.rs \
+    'if !outboxes.of(me).iter().any(|(seq, there)| *seq <= cut && there == line) {' \
+    'if true {'
+
+mutant handoffs-volume-past-the-cut handoffs.rs \
+    '.take_while(|(seq, _)| *seq <= cut).skip(took)' \
+    '.skip(took)'
+
+mutant handoffs-read-counted-as-unread handoffs.rs \
+    '.take_while(|(seq, _)| *seq <= cut).skip(took)' \
+    '.take_while(|(seq, _)| *seq <= cut)'
+
+mutant handoffs-done-past-the-cut handoffs.rs \
+    '|(seq, line)| *seq <= cut && line.is_done()' \
+    '|(_, line)| line.is_done()'
+
+mutant handoffs-twice-at-the-end-untold handoffs.rs \
+    '|&(_, &count)| count != 1)' \
+    '|&(_, &count)| count == 0)'
+
+mutant handoffs-lost-at-the-end-untold handoffs.rs \
+    '|&(_, &count)| count != 1)' \
+    '|&(_, &count)| count > 1)'
+
+mutant handoffs-memory-taken-at-its-word handoffs.rs \
+    'if says != hands {' \
+    'if false {'
+
+mutant handoffs-hands-on-what-it-has-not handoffs.rs \
+    'if !take(&mut hands, held(&line)) {' \
+    'if !take(&mut hands, held(&line)) && false {'
+
+mutant handoffs-took-unchecked handoffs.rs \
+    'if line != Some(*task) {' \
+    'if false {'
+
+mutant handoffs-untaken-untold handoffs.rs \
+    'for task in lines {' \
+    'for task in lines.take(0) {'
+
+mutant handoffs-took-above-the-cut handoffs.rs \
+    'if let (true, Some(cut), Some(&(seq, _))) = (before, cut, line) {' \
+    'if let (true, Some(cut), Some(&(seq, _))) = (false, cut, line) {' \
+    "expected: it had read past the cut then, which is told too, as the same class"
+
+mutant handoffs-read-above-the-cut handoffs.rs \
+    'if count > known {' \
+    'if false {'
+
+mutant handoffs-read-and-not-took handoffs.rs \
+    'if handed != took[usize::from(from) - 1].len() {' \
+    'if false {'
+
+mutant handoffs-gave-up-untold handoffs.rs \
+    'if !failed && *done < plan.tasks {' \
+    'if false {'
+
+mutant handoffs-outbox-renamed handoffs.rs \
+    'if let Some(agent) = moved {' \
+    'if let Some(agent) = moved.filter(|_| false) {'
+
+mutant handoffs-wrote-above-the-cut handoffs.rs \
+    'if let (true, Some(cut), Some(&(seq, _))) = (before, cut, outboxes.of(me).get(wrote.len())) {' \
+    'if let (true, Some(cut), Some(&(seq, _))) = (false, cut, outboxes.of(me).get(wrote.len())) {'
+
+mutant handoffs-took-from-itself handoffs.rs \
+    'wrapping_sub(1)).filter(|_| *from != me) {' \
+    'wrapping_sub(1)) {'
+
+mutant handoffs-after-the-end handoffs.rs \
+    'Entry::End { .. } if at + 1 < entries.len() =>' \
+    'Entry::End { .. } if false =>'
+
+mutant handoffs-plan-of-any-size handoffs.rs \
+    'if says != me || !plan.sane() ||' \
+    'if says != me ||'
+
+mutant handoffs-task-that-is-none handoffs.rs \
+    'for (seq, line) in lines.iter().filter(|(_, line)| !known(line)) {' \
+    'for (seq, line) in lines.iter().filter(|(_, line)| !known(line)).take(0) {'
+
+mutant handoffs-chain-unchecked handoffs.rs \
+    'if done || agent != line.from || !right {' \
+    'if false {'
+
+mutant handoffs-chain-ends-early handoffs.rs \
+    'true => last && line.hop == hop,' \
+    'true => line.hop == hop,'
+
+mutant handoffs-record-unchecked handoffs.rs \
+    'Some((offset, line)) if offset == end &&' \
+    'Some((_, line)) if end < u64::MAX &&'
+
+mutant handoffs-order-untold handoffs.rs \
+    'if left.values().all(|&count| count == 0) {' \
+    'if false {'
+
+mutant handoffs-tags-shared handoffs.rs \
+    'if let Some(other) = tag.and_then(|tag| drawn.insert(tag, &member.id)) {' \
+    'if let Some(other) = tag.and_then(|tag| drawn.insert(tag, &member.id)).filter(|_| false) {'
+
+mutant handoffs-copy-of-another-journal handoffs.rs \
+    'if journals.get(parent).is_none_or(|theirs| !theirs.entries.starts_with(before)) {' \
+    'if journals.get(parent).is_none() {'
+
+mutant handoffs-nothing-moving-passes handoffs.rs \
+    '} else if moving == 0 {' \
+    '} else if false {'
+
+mutant handoffs-no-copy-passes handoffs.rs \
+    'if copied.is_empty() {' \
+    'if false {'
+
+mutant handoffs-placement-unchecked handoffs.rs \
+    'placed(machine, &places[member.id.as_str()], parent, &mut worlds, &mut faults);' \
+    'let _ = (machine, parent, &mut worlds);'
+
+mutant handoffs-journal-without-end handoffs.rs \
+    '_ => Err("it has no end: the agent had not stopped when its journal was taken".into()),' \
+    '_ => Ok(Journal { entries, again, plan }),'
+
+crate=fools-proto
+
+mutant agent-says-the-call-is-in-hand handoff.rs \
+    'Entry::Again { tag, call, hands: self.hands.iter().copied().collect(), read }' \
+    'Entry::Again { tag, call, hands: call.map(|line| Task { number: line.task, hop: line.hop }).into_iter().chain(self.hands.iter().copied()).collect(), read }'
+
+mutant agent-carried-forgets-its-call handoff.rs \
+    'Some(Call::Append(line)) => Some(line),' \
+    'Some(Call::Append(_)) => None,'
+
+mutant agent-line-of-any-width handoff.rs \
+    '(bytes.len() == LINE && line.text().as_bytes() == bytes).then_some(line)' \
+    '(bytes.len() == LINE && line.bytes()[..] == *bytes).then_some(line)'
+
+mutant agent-reads-a-torn-line handoff.rs \
+    'self.read[usize::from(of) - 1] += (lines.len() * LINE) as u64;' \
+    'self.read[usize::from(of) - 1] += bytes.len() as u64;'
+
 # ---- running them ----
 
 if [ "${1:-}" = --list ]; then
@@ -1169,7 +1324,7 @@ if [ "${1:-}" = --list ]; then
     exit
 fi
 for want in "$@"; do
-    [[ " store service ${names[*]} " == *" $want "* ]] || { echo "mutants: no mutant named $want" >&2; exit 2; }
+    [[ " store service checkers ${names[*]} " == *" $want "* ]] || { echo "mutants: no mutant named $want" >&2; exit 2; }
 done
 
 work=$(mktemp -d "$HOME/fools-mutants.XXXXXX") || exit 2
@@ -1192,6 +1347,7 @@ wanted() {
 run_tests() {
     local packages=(-p fools-store)
     [ "$1" = store ] || packages=(-p fools-proto -p fools-host -p fools-guest)
+    [ "$1" != checkers ] || packages+=(--lib --test history --test handoffs --test handoffs_planted)
     failed=
     if ! cargo test --locked "${packages[@]}" --no-run >"$work/out" 2>&1; then
         outcome=build-error
@@ -1220,7 +1376,7 @@ replace_once() {
     printf '%s\n' "${text/"$2"/"$3"}" >"$1"
 }
 
-for suite in store service; do
+for suite in store service checkers; do
     needed=
     for i in "${!names[@]}"; do
         if [ "${suites[$i]}" = $suite ] && wanted "$i" "$@"; then needed=yes; fi
