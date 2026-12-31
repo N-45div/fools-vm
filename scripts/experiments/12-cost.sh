@@ -62,7 +62,7 @@ commits=$("$exe" check "$copy" 2>&1 | sed -n 's/.* replays: \([0-9]*\) commits.*
 [ "${commits:-0}" -gt 0 ] || die "the recount does not say how many commits the log has"
 bytes=$(stat -c %s "$copy"); rss=$(awk '/VmRSS/ { print $2 }' "/proc/$(serving)/status")
 echo "the log: $bytes bytes for $commits commits, $((bytes / commits)) bytes a commit"
-echo "the host service holds $((rss / 1024)) MB: $((rss * 1024 / commits)) bytes a commit"
+echo "the host service holds $((rss / 1024)) MiB: $((rss * 1024 / commits)) bytes a commit"
 
 say "open: a log cut to a length, and opened"
 # BIG names a longer log that is not being served, to be cut in place of this volume's.
@@ -70,7 +70,7 @@ if [ -n "${BIG:-}" ]; then cp "$BIG" "$copy" || die "no copy of $BIG"; bytes=$(s
 for part in 25 50 75 100; do
     head -c $((bytes * part / 100)) "$copy" >"$copy.part"
     begun=$(date +%s%N); shown=$("$exe" tree "$copy.part" 2>&1) || die "the log cut to $part of 100 does not open: $(tail -1 <<<"$shown")"; took=$(ms "$begun")
-    echo "$((bytes * part / 100 / 1048576)) MB, $(wc -l <<<"$shown") lines of tree: opened and shown in $took ms"
+    echo "$((bytes * part / 100 / 1048576)) MiB, $(wc -l <<<"$shown") lines of tree: opened and shown in $took ms"
 done
 rm -r "$(dirname "$copy")"
 inside "$with" rm -r "/fools/$base"
