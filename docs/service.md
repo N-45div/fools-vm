@@ -225,8 +225,8 @@ a file of the page's layout in its place (`FOOLS_PAGE`).
 
 ## Fleets
 
-virtax captures one machine at a time. Machines that work together on one volume, an
-agent and the workers it started, say, are forked one after the other, and each copy
+A virtax capture is of one machine. Machines that work together on one volume, an
+agent and the workers it started, say, are captured each on its own, and each copy
 would get a branch of its own: no copy would see another's files. A fleet fork puts
 the copies on **one** new branch, cut at **one** version.
 
@@ -236,7 +236,7 @@ the copies on **one** new branch, cut at **one** version.
    the cut: the version the branch stands at. From then on a commit on that branch is
    answered `Held`; reads and hellos go on. A daemon that is told `Held` keeps its
    connection, lets go of it for 25 ms so that a hook's hello gets in, and asks again.
-2. Each machine is captured. The hook before a capture says hello, as it always did,
+2. Each machine is captured, all at the same time if the program likes. The hook before a capture says hello, as it always did,
    and for a machine the hold names the answer carries the cut. The daemon keeps it
    beside `was`. The answer's version is the cut's, since nothing is committed on a
    held branch: that is what this memory has `seen` when it is copied.
@@ -591,7 +591,13 @@ machine is on is in the log.
   commits (150 MB) and 3.7 to 10.6 s with 375 thousand (208 MB), the longer times
   while machines wrote without rest. With the worker's own second or two before it
   starts the service again, a writer was up to 12.8 s without the host. A daemon
-  waits 30 s for the host; past that its programs get `EIO`.
+  waits 30 s for the host; past that its programs get `EIO`. **A busy worker makes it
+  much longer:** with 49 machines at work on the 4 processors, the host had its first
+  connection 14 s after its start, with a log of 61 thousand commits (7 MB), and no machine
+  could write for 16.9 s (`13-team`, a team of eight, on 2026-12-31). `fools-host tree`
+  opens and prints as much of that log in 0.6 s on the same worker at rest. What the
+  host waited for, the processors or the disk it syncs to before it serves, was not
+  measured.
 - **A long log in little memory.** Nothing is cut short or folded yet: the host
   holds every version. On 2026-12-30 it held 703 MiB for 146 thousand commits, 5 kB a
   commit, with 117 bytes a commit in the log. A log of 1.16 million commits (443 MiB)
@@ -823,8 +829,34 @@ machine is on is in the log.
   places, and 3,029 were never done. The run was made four times that day while the check
   was mended between them, and the four agree: nothing lost or doubled with a hold, and 152
   to 180 tasks without. The numbers are the last one's; the output of each is in
-  `docs/runs`. *Does not show:* a team of more than three, agents that ask a model or tell
+  `docs/runs`. *Does not show:* agents that ask a model or tell
   each other anything over the network, or that the volume is right in what no agent reads.
+- **Bigger teams, and more copies of one point** (`13-team.sh`, 2026-12-31 UTC, virtax 0.1.29,
+  the same worker, each run on an empty log of its own). The machines of a held team are now
+  captured at the same time; the control still captures one by one. *Shows:*
+  - **A team of eight**, two rounds, each started as four worlds: `13-team 2 4 1000 16 4000 held
+    8`. 49 machines at once. Of 8,000 tasks in 8 copied teams none was nowhere or in two places
+    as the team was copied, with 17 and 27 of each 1,000 on their way, and each was done once.
+    Copied one by one, 76 to 119 versions from one capture to the next, 263 of 2,000 were
+    nowhere and 233 in two places. The holds took 4.4 and 2.6 s. In the second round
+    `fools-host` was killed with all 49 machines there: the worker had it running again after
+    2 s, and it answered after 16 s (see "A quick restart with a long log"). No call of an
+    agent failed.
+  - **Twelve worlds of one cut**, a team of three: `13-team 1 12 1000 16 4000 held 3`. 43
+    machines at once, twelve universes of one fleet, 12,000 tasks, none lost and none doubled.
+  - **The run above once more**, `13-team 4 2 1000 16 4000 held 3`: the same result, and in the
+    control 104 tasks nowhere and 87 in two places of 4,000. The holds took 1.1 to 1.3 s; when
+    the captures came one after the other, on this version of virtax earlier that evening, 1.3 to 1.9.
+  - **With the branching off**, `13-team 1 2 1000 3 4000 plain`: NOT SOUND, 138,867 faults.
+
+  Two trials before them, of eight machines copied four times and of three copied twelve times
+  with 400 tasks, found the same. The logs and the journals of the four are in `docs/runs/raw`,
+  and `scripts/recount` counts them again: Python, written from the format and the law and with
+  no code of `handoffs.rs` in it. Its numbers are the same as the check's, for every way of
+  copying in every run. Five kinds of harm done to what it reads are each noticed: a bit turned
+  over in the log, a line that names another task, a branch cut 40 versions too early, a task
+  gone from a memory, and one operation's number used twice. *Does not show:* a team larger than
+  eight, or more than one worker.
 - **The same with the branching off** (`13-team.sh` with `plain`, on an empty log; at most 3
   handoffs for a task, one round, two worlds). Every copy takes every line for it and hands
   the task on, so the tasks multiply: the 1,000 were done 33,102 times in all, none of them
@@ -906,6 +938,18 @@ machine is on is in the log.
   why they were slower, the cluster once its rules were raised to 14 an hour later,
   or the volume in the `data` directory 0.1.26 gives a host service: it is still
   where 0.1.25 had it put.
+- **On virtax 0.1.29** (upgraded in place from 0.1.26 on 2026-12-31 UTC, the cluster empty). The
+  service opened its log with the 89,550 commits it had. With the same images as before, no
+  part of Foolscap built anew: `11-proof 7 8 4 all 1000` twice, 168 forks each, 103,723 and
+  107,539 appends and 25,637 and 26,561 reads held to the log, 0 faults and no failed append;
+  the witnesses wrote again 2.9 and 6.2 s after the host was killed. `10-fleet` 42 of 42,
+  `9-fork` 47 of 47, `8-restart` 7 of 7, `7-share` 12 of 12, once each, and the team runs
+  above. A hold for two machines took 0.4 to 0.9 s, a capture under a writer 0.41 and 0.33 s
+  at the median (0.29 on 0.1.26), and one of 8 copies started at once 0.84 and 0.89 s (0.75).
+  `12-cost`, one run: an append 0.91 ms at the median against 0.47 on the machine's own disk
+  with `fdatasync`, a copy's start 416 ms against 299 without the service. *Does not show:*
+  that 0.1.29 is faster or slower, for which one run on a shared host is not enough; the
+  cluster once its rules were raised to 16, after these runs.
 - **A fork on a cluster** (`scripts/experiments/9-fork.sh`; virtax 0.1.23, one
   worker, 2026-12-28). A machine appends numbered lines to a file through one open
   handle and is captured and forked in the middle of that, while a third machine

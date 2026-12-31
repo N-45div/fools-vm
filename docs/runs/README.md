@@ -1,8 +1,8 @@
 # What the runs printed
 
 Each file is the whole output of one run, less the progress lines of the `vx` command.
-All ran on one worker with 4 virtual CPUs and 16 GB, itself a virtual machine: the first
-table on virtax 0.1.29, the second on 0.1.26. `mch_`, `pnt_` and `net_` words name
+All ran on one worker with 4 virtual CPUs and 16 GB, itself a virtual machine: the last
+table on virtax 0.1.26, those before it on 0.1.29. `mch_`, `pnt_` and `net_` words name
 machines, points and networks that were removed at the end of the run.
 
 `no-branches` and a file that ends in `-plain` are controls, with branching switched off
@@ -27,6 +27,13 @@ of the agent, directory) and `MACHINE.journal`, in `together` for the first team
 hold, and in `apart` for those copied one by one. The forms are in `crates/fools-store/src/log.rs`
 (the log's frames), `codec.rs` beside it (what is in them), `crates/fools-host/src/handoffs.rs` (the
 manifest) and `crates/fools-proto/src/handoff.rs` (the journals).
+
+Two more from the same evening, on virtax 0.1.29, with no raw log here:
+
+| File | Made by | What it is |
+|---|---|---|
+| `2026-12-31-11-proof-0.1.29.txt` | `scripts/experiment 11-proof 7 8 4 all 1000` | 168 forks of programs that write and read |
+| `2026-12-31-12-cost-0.1.29.txt` | `scripts/experiment 12-cost` | What an append and a copy cost |
 
 ## The runs before them
 
