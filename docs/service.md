@@ -18,6 +18,8 @@ from then on neither sees what the other does.
 | `fools-host/src/committer.rs` | The one thread that writes: it gives the sessions, says which connection may speak, and which branch a machine is on |
 | `fools-host/src/check.rs` | `fools-host check LOG`: reads a copy of the log again |
 | `fools-host/src/history.rs` | `fools-host history LOG DIR`: holds what programs in the machines were told to the log |
+| `fools-host/src/handoffs.rs` | `fools-host handoffs LOG DIR`: holds teams of agents that hand tasks to each other to one law |
+| `fools-proto/src/handoff.rs` | Such an agent as a state machine, its lines and its journal |
 | `fools-proto/src/witness.rs` | The lines a witness appends, and the journal it keeps of what it was told |
 | `fools-guest/src/link.rs` | One connection, from the daemon's side |
 | `fools-guest/src/client.rs` | The volume over such connections: retries, `seen`, the session |
@@ -260,10 +262,13 @@ on a branch of its own. Nothing puts a copy on a branch that its memory contradi
 than once. Two copies of one machine's memory go on from the same operation numbers
 and must not share a branch, so a universe takes one copy of each machine at most:
 the second start of the points makes the universe `fleet:TOKEN:1`, with the second
-copies together in it. Which machine is in which universe is in the log, as an empty
-branch with the key `member:TOKEN:N:...` for each, and is read when the service
-starts. The hold itself is in memory alone: a host that ends during a hold has ended
-the hold, and what the copies say is all it takes to place them afterwards.
+copies together in it. The host knows of no start, only of the order in which copies
+first say hello: so one whole team of copies has to have spoken before the next is
+started, or a universe can get members of both. Which machine is in which universe
+is in the log, as an empty branch with the key `member:TOKEN:N:...` for each, and is
+read when the service starts. The hold itself is in memory alone: a host that ends
+during a hold has ended the hold, and what the copies say is all it takes to place
+them afterwards.
 
 **An operation under way at a capture** is done once in the universe and once on the
 branch the machine stays on, as for a single fork: the copy sends it again under the
@@ -412,12 +417,60 @@ one by one to see that nothing but appends was done to a file. Which start of a
 fleet a copy belongs to is the run's word in the manifest; the experiment starts a
 fleet's worlds one after the other so that this is known.
 
+## The handoffs
+
+The history holds each machine to what it alone was told. `fools-host handoffs LOG
+DIR` asks something no single machine can be asked: whether several memories and the
+volume were copied **as of one moment**.
+
+A **team** is a few programs, one in each machine (`fools-guest agent DIR JOURNAL ME
+TEAM TASKS HOPS PATIENCE REST_US`), with a number of tasks to do between them. An
+agent takes a task it has, and either hands it to a teammate or does it; both are one
+appended line in its own outbox. It reads the others' outboxes for more. How often a
+task is handed on, and to whom, follows from its number. No model is asked anything:
+an agent here is a program that remembers what it has to do, and nothing on the volume says so.
+
+At any moment each task is in exactly one place:
+
+| Place | Who knows it |
+|---|---|
+| In one agent's memory | That memory only |
+| On the volume: handed on, and not yet read | The log |
+| In a call: in an append that the volume has not done yet | That memory. Once the volume has the line the task is there, or done, also if the answer is still on its way |
+| Done | The log |
+
+And at the end each is done once. A team copied with its volume at one moment keeps
+both. If an agent's memory is copied later than the volume, or than a teammate's, a
+task that moved in between is in two places, or in none; and since the agents go on
+from there, it may be done twice, or never.
+
+The two halves of a cut are told by sources that know nothing of each other. The first
+thing a copy does, before it begins a call or uses the answer of the one it was
+captured in, is to write to its journal every task in its memory, the append it was in
+and how many lines of each outbox it had read. The log says what was done and what lay
+unread at the version the copy's branch was cut at. The check lays them side by side and
+counts the places of every task. Then it follows each task through every line to its
+end, holds each agent's journal to its outbox and to its teammates' lines for it, and
+counts in the log how often each task was done. The head of `handoffs.rs` says each kind
+of fault exactly.
+
+A team whose machines were captured one after the other, with no hold, has its copies on
+a branch each. The same question can be asked of it, each agent's outbox being the one on
+its own branch, and there the answer must be that the law is broken. The experiment does
+that on purpose. Such a team breaks it twice over: the memories are of different moments,
+which the cut shows, and then no copy hears another, so that many tasks are never done,
+which the end shows. Only the first is what the hold is for.
+
+*What this is not:* it reads the log through the store that served the machines; it
+holds one law on one kind of work; and an agent of a team learns nothing over the
+network, which a fork does not cut (see "Not guaranteed").
+
 ## The switch
 
 `plain: true` in the host's configuration gives every machine the main branch: a
 fork then shares the volume with the machine it is a copy of, as on a plain network
-share. It is there for one reason, to show that the history check fails when the
-branching is taken away. The service says so in its log when it starts with it.
+share. It is there for one reason, to show that the history check and the handoff check
+fail when the branching is taken away. The service says so in its log when it starts with it.
 
 ## Fencing
 
@@ -540,8 +593,8 @@ machine is on is in the log.
   starts the service again, a writer was up to 12.8 s without the host. A daemon
   waits 30 s for the host; past that its programs get `EIO`.
 - **A long log in little memory.** Nothing is cut short or folded yet: the host
-  holds every version. On 2026-12-30 it held 703 MB for 146 thousand commits, 5 kB a
-  commit, with 117 bytes a commit in the log. A log of 1.16 million commits (465 MB)
+  holds every version. On 2026-12-30 it held 703 MiB for 146 thousand commits, 5 kB a
+  commit, with 117 bytes a commit in the log. A log of 1.16 million commits (443 MiB)
   opened in 24 s, and its recount took 232 s; run beside the service holding that
   same log, on a host of 16 GB, the recount had 7.2 GB when the kernel ended it for
   want of memory, and one of the cluster's machines with it. The proof run below is
@@ -708,11 +761,13 @@ machine is on is in the log.
   fleet's copy. One round hibernates and wakes a fork, one kills `fools-host`. At
   the end the recount and the history check read a copy of the log. *Shows,* in the
   run on a new log: 168 copies from 56 captures, every one started; 182 machines;
-  **147 copies captured with an append under way**; 144,041 appends that returned
+  **147 copies captured with an append under way** by their journals, and in the log
+  146 appends that a copy sent again under its parent's number, each of them there once
+  on the copy's branch and once on the parent's side; 144,041 appends that returned
   and none that failed, 35,081 reads of which 12,417 had to give one size exactly,
   553,106 lines read back; **no fault** in 4.1 s; the recount sound, 184 branches
   and 144,210 commits in 3.1 s; a capture took 97 to 623 ms (median 255), a start
-  294 to 2,368 ms (median 779), a fleet's hold 233 to 548 ms; after the kill the
+  294 to 2,368 ms (median 779), a fleet's hold 233 to 576 ms; after the kill the
   witnesses wrote again within 9 s. The run before it, on the log all earlier days
   wrote to (1.16 million commits at its end), was checked afterwards with the
   service on another log: 234,808 appends, 57,479 reads, 145 of 168 copies with an
@@ -722,11 +777,19 @@ machine is on is in the log.
   script asks only once it has. The first checker passed that run though twenty
   copies were not where the manifest said: it did not look at placement. Two readers
   found that and more gaps by reading, and the checker was written again.
+  **Again the next day** with the build that has the handoffs, 2026-12-31, the numbers
+  the README gives: 168 copies, 182 machines, 133,739 appends that returned and none
+  that failed, 32,652 reads of which 12,457 had to give one size exactly, 503,481 lines
+  read back, **no fault**. In the log 112 appends that a copy sent again under its
+  parent's number, all of them on the parent's side too; by the journals 120 copies had
+  an append under way. A fleet's hold took 343 to 809 ms, and after the kill the
+  witnesses wrote again within 5 s. Its control, one round with the branching off, had
+  138,518 faults. The outputs of both days are in `docs/runs`.
   *Does not show:* more than one worker, a fleet of more than two, a kill during a
   hold, messages between machines outside the volume, or anything the list under
   "The history" leaves out.
-- **The same with the branching off** (`11-proof.sh` with `plain`, the service
-  started with `plain: true` on an empty log). One round, 12 copies, 11,300
+- **The same with the branching off** (`11-proof.sh` with `plain`, 2026-12-30, the
+  service started with `plain: true` on an empty log). One round, 12 copies, 11,300
   appends. The recount finds the log sound, as it is: two branches, every record
   in order. The history check says **NOT SOUND, 111,378 faults**: 12 copies with no
   branch, 63,271 counts out of order, 29,451 lines with another machine's tag,
@@ -744,6 +807,51 @@ machine is on is in the log.
   a machine that tested nothing, journals that do not read. 23 planted bugs in the
   checker itself were added to the list (207 in all): 22 are caught, and one
   survives for a reason the script gives.
+- **A team forked in the middle of its work** (`scripts/experiments/13-team.sh`, 2026-12-31,
+  virtax 0.1.26, one worker). Three agents in three machines have 1,000 tasks, each handed
+  on 1 to 16 times: 9,507 lines. Four rounds, captured after about 15, 30, 45 and 60 of 100
+  of the work. In each the team is held, captured and started as two worlds, and captured
+  again one machine after the other with no hold; one round kills `fools-host` under all of
+  them. *Shows:* in 8 copied teams none of 8,000 tasks was nowhere or in two places as the
+  team was copied, and each was done once at the end; so were those of the four first teams.
+  As they were copied 9, 12, 8 and 11 tasks were on their way, on the volume or in a call,
+  so there was something to lose. A hold took 0.8 to 1.5 s for three machines (over the 17
+  holds of that day's five runs, with the control below, 0.7 to 1.6 s, and once 3.3 s), and
+  the volume answered again 2.0 s after the kill. The recount is sound, with 46 branches and
+  89,550 commits. **The control breaks the law, as it must:** in the 4 teams copied one by
+  one, whose captures were 26 to 44 versions apart, 98 tasks were nowhere and 75 in two
+  places, and 3,029 were never done. The run was made four times that day while the check
+  was mended between them, and the four agree: nothing lost or doubled with a hold, and 152
+  to 180 tasks without. The numbers are the last one's; the output of each is in
+  `docs/runs`. *Does not show:* a team of more than three, agents that ask a model or tell
+  each other anything over the network, or that the volume is right in what no agent reads.
+- **The same with the branching off** (`13-team.sh` with `plain`, on an empty log; at most 3
+  handoffs for a task, one round, two worlds). Every copy takes every line for it and hands
+  the task on, so the tasks multiply: the 1,000 were done 33,102 times in all, none of them
+  once, one of them 81 times. The check says **NOT SOUND, 155,751 faults**: 136,176 handoffs
+  of a task that was not with the agent, 16,566 lines an agent was never told of, 3,000
+  tasks done more than once in three teams, 6 copies with no branch, and three times that a
+  run with no cut shows nothing. (How often each was done is counted from the drawing the
+  check writes; `video/assets/data.js` has each of those lines.) With 16 handoffs it did not
+  end: the first try was stopped, and the script refuses it now.
+- **Planted faults for the handoff check** (`fools-host/tests/handoffs.rs` and
+  `handoffs_planted.rs`, 26 tests). The agents that run in the machines, over the store in
+  memory, copied between any two steps: before a call, while it is on its way, or once it is
+  done and not answered. 300 teams copied twice at one cut must be found sound, wherever
+  dice let the cut fall, or told to show nothing, and that alone, where no task was on its
+  way; 100 copied one by one, and 100 whose copies share a branch and were captured a moment
+  apart, must each be found to break the law. Then one test for each kind of fault, planted
+  in a journal, the manifest, the log, an answer, or the time of a capture: the check must
+  tell it, and in most of them nothing else. Two readers looked for gaps before the run
+  above and found some: numbers too wide for a line ended the check, a second team of
+  another size too, a look that failed passed as nothing new, an outbox that was renamed was
+  not seen, and a copy that had read past its cut was only told if it had taken a task
+  there. Two more read the tests: the check took a task that an agent had from itself by its
+  journal, three rules could be taken out and no test failed, and the script did not ask
+  that the first control fail at the cut, only that it fail. Each is mended and has a test
+  or a planted bug now. 36 planted bugs in the check and in the agent were added to the list
+  (243 in all), and the 23 in the history check run again: 57 of the 59 are caught, and two
+  survive for a reason the script gives.
 - **What it costs** (`scripts/experiments/12-cost.sh`, same day and host, one run).
   2,000 appends of 28 bytes, one after the other: through the volume 1.29 ms at the
   median (0.51 least, 8.7 at the 99th of a hundred); to the machine's own disk with
