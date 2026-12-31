@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Foolscap: fork a team of agents mid-work, with the files they share</title>
+    <meta name="description" content="A shared folder for virtax machines that forks with them. Fork three agents while they work, and the copies are a whole team again." />
+    <meta property="og:title" content="Foolscap" />
+    <meta property="og:description" content="Fork a team of agents mid-work, with the files they share." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://foolscap.dev/" />
+    <meta property="og:image" content="https://foolscap.dev/poster.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#1D3A34" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M4 0h24v32H4z' fill='%23F3E2A0'/%3E%3Cpath d='M9 0v32' stroke='%23C9524A' stroke-width='2'/%3E%3Cpath d='M9 16h6m0 0 9-8m-9 8 9 8' stroke='%2318232C' stroke-width='3' fill='none'/%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Archivo:wght@400;600&family=IBM+Plex+Mono:wght@400;600&display=swap" />
+    <style>
+      :root {
+        --desk: #1d3a34; --paper: #f3e2a0; --rule: #a9bfc4; --margin: #c9524a;
+        --ink: #18232c; --red: #b3221a; --blue: #1d4fd8;
+        /* One line of the paper: everything on the sheet is a whole number of these high. */
+        --line: 30px;
+        --left: clamp(34px, 9vw, 132px);
+        --right: clamp(18px, 6vw, 96px);
+        --loud: "Archivo Black", "Arial Black", Impact, sans-serif;
+        --plain: Archivo, "Helvetica Neue", Arial, sans-serif;
+        --machine: "IBM Plex Mono", Consolas, Menlo, monospace;
+        color-scheme: light;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+      body { background: var(--desk); color: var(--paper); font: 400 18px/var(--line) var(--plain); }
+      a { color: inherit; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+      a:focus-visible, video:focus-visible, pre:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+      h1, h2, h3 { font-family: var(--loud); font-weight: 400; text-wrap: balance; }
+
+      .desk { max-width: 1180px; margin: 0 auto; padding: 28px clamp(18px, 4vw, 40px) 64px; }
+      .top { display: flex; flex-wrap: wrap; gap: 4px 28px; align-items: baseline; justify-content: space-between; }
+      .top b { font: 400 24px/1.4 var(--loud); letter-spacing: -.02em; }
+      .top nav { display: flex; gap: 24px; font: 600 15px/1.6 var(--machine); }
+      h1 { font-size: clamp(38px, 7.4vw, 92px); line-height: 1.02; letter-spacing: -.03em; margin: clamp(40px, 7vw, 84px) 0 26px; }
+      .whole { white-space: nowrap; }
+      .lede { max-width: 62ch; font-size: clamp(18px, 2vw, 21px); line-height: 1.6; }
+      .act { display: flex; flex-wrap: wrap; gap: 14px; margin: 30px 0 clamp(36px, 5vw, 56px); }
+      .act a { font: 600 17px/1 var(--machine); padding: 17px 20px; text-decoration: none; border: 2px solid var(--paper); }
+      .act a:first-child { background: var(--paper); color: var(--ink); }
+      .act a:hover { background: #fff3c4; color: var(--ink); }
+      .desk a:focus-visible, .desk video:focus-visible { outline-color: var(--paper); }
+      video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #10241f; }
+      .under { font: 400 15px/1.6 var(--machine); margin-top: 14px; }
+
+      /* The sheet. Its rules are drawn by the background, and the text sits on them. */
+      main {
+        position: relative; max-width: 1180px; margin: 0 auto; color: var(--ink);
+        padding: calc(var(--line) * 3) var(--right) calc(var(--line) * 3) var(--left);
+        background:
+          linear-gradient(var(--margin), var(--margin)) calc(var(--left) - 16px) 0 / 2px 100% no-repeat,
+          repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), rgb(169 191 196 / .75) calc(var(--line) - 1px) var(--line)) 0 -4px,
+          var(--paper);
+      }
+      main p, main li { max-width: 66ch; }
+      section + section { margin-top: calc(var(--line) * 3); }
+      h2 { font-size: clamp(30px, 4.6vw, 50px); line-height: calc(var(--line) * 2); letter-spacing: -.02em; margin-bottom: var(--line); }
+      h3 { font-size: 21px; line-height: var(--line); letter-spacing: -.01em; }
+      p + p, p + pre, pre + p, ul + pre { margin-top: var(--line); }
+
+      .uses { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--line) 36px; }
+
+      .sheets { display: grid; grid-template-columns: repeat(3, 1fr); gap: calc(var(--line) * 2) 36px; margin: var(--line) 0; }
+      .sheets h3 { min-height: calc(var(--line) * 2); display: flex; align-items: end; }
+      /* A plain patch of paper, so that nothing but dots is read as dots. */
+      .sheets canvas { display: block; width: 100%; aspect-ratio: 8 / 7; background: var(--paper); border: 2px solid var(--ink); margin: 13px 0 15px; }
+      .sheets b { font: 400 34px/calc(var(--line) * 2) var(--loud); letter-spacing: -.02em; display: block; }
+      .bad { color: var(--red); }
+      .more { color: var(--blue); }
+
+      .steps { list-style: none; }
+      .steps li + li { margin-top: var(--line); }
+
+      pre {
+        font: 400 15px/var(--line) var(--machine); overflow-x: auto; max-width: 100%;
+        background: var(--ink); color: var(--paper); padding: 0 18px;
+        border-block: solid var(--ink); border-width: 15px 0;
+      }
+      .checks { display: grid; grid-template-columns: 1fr 1fr; gap: var(--line) 36px; }
+
+      .limits { list-style: none; }
+      .limits li + li { margin-top: var(--line); }
+      .limits b { font-weight: 600; }
+
+      footer { max-width: 1180px; margin: 0 auto; padding: 40px clamp(18px, 4vw, 40px) 64px; font: 400 15px/1.8 var(--machine); }
+
+      @media (max-width: 860px) {
+        .uses, .sheets, .checks { grid-template-columns: 1fr; }
+        .sheets h3 { min-height: 0; }
+        .sheets canvas { max-width: 460px; }
+        main { background-position: calc(var(--left) - 14px) 0, 0 -4px, 0 0; }
+      }
+      @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+    </style>
+  </head>
+  <body>
+    <header class="desk">
+      <div class="top">
+        <b>Foolscap</b>
+        <nav aria-label="Page"><a href="#test">The test</a><a href="#how">How it works</a><a href="https://github.com/N-45div/fools-vm">Code</a></nav>
+      </div>
+      <h1>Fork a team of agents <span class="whole">mid-work</span>, with the files they share.</h1>
+      <p class="lede">
+        Three agents, each in its own <a href="https://virtax.dev">virtax</a> machine, work in one folder. Fork all
+        three while they work. The copies are a whole team again: each remembers what it was doing, they see each other's
+        files, and they see nothing the first team does from then on.
+      </p>
+      <p class="act"><a href="#film">Watch the film, 1:45</a><a href="https://github.com/N-45div/fools-vm">Read the code</a></p>
+      <video id="film" controls playsinline preload="none" poster="poster.jpg" width="1920" height="1080">
+        <source src="film.mp4" type="video/mp4" />
+        <track kind="captions" src="captions.vtt" srclang="en" label="English" />
+      </video>
+      <p class="under">Every dot that moves is a line of the log of a recorded run. The voice is generated.</p>
+    </header>
+
+    <main>
+      <section>
+        <h2>What it is for</h2>
+        <div class="uses">
+          <div>
+            <h3>Two ways forward</h3>
+            <p>Start two copies of the team from the same half-done work. Keep the one that does better.</p>
+          </div>
+          <div>
+            <h3>Back to before it broke</h3>
+            <p>Start the whole team again from a point before it went wrong, memories and files together.</p>
+          </div>
+          <div>
+            <h3>Look without stopping</h3>
+            <p>Open up a copy of a team that misbehaves, while the first one works on.</p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>What was missing</h2>
+        <p>
+          virtax already forks a machine: its memory and its disk. What it cannot fork is what machines share, because no
+          single machine owns it. A copy that comes back to a plain shared folder writes into the files of the machine it was
+          copied from. A copy that gets a private folder has lost its teammates.
+        </p>
+        <p>Foolscap is a shared folder, <code>/fools</code> in every machine, that forks with them.</p>
+      </section>
+
+      <section id="test">
+        <h2>The test: 1,000 tasks</h2>
+        <p>
+          Three machines hand 1,000 numbered tasks to each other and are forked in the middle of it. A task is in one agent's
+          memory, on the volume, on its way there, or done, and nothing on the volume says what is in a memory. So no task is
+          lost or doubled only if three memories and one volume are copied as of one version.
+        </p>
+        <p>These are three recorded forks. Each dot is one task, as it stood when the copies had finished.</p>
+        <div class="sheets">
+          <div>
+            <h3>Forked with Foolscap</h3>
+            <canvas data-run="forked" role="img" aria-label="A grid of 1,000 dots, all solid: every task done once"></canvas>
+            <b>1,000 done once</b>
+            <p>None lost, none doubled. Over four rounds it was the same for all 8 copied teams.</p>
+          </div>
+          <div>
+            <h3>Control: one machine after the other</h3>
+            <canvas data-run="alone" role="img" aria-label="A grid of 1,000 places: 178 solid dots, and 822 red circles for tasks never done"></canvas>
+            <b class="bad">822 never done</b>
+            <p>When copied, 22 tasks were nowhere and 18 in two places. Then each copy was alone on a branch of its own.</p>
+          </div>
+          <div>
+            <h3>Control: a folder that does not fork</h3>
+            <canvas data-run="shared" role="img" aria-label="A grid of 1,000 dots, all printed twice, off register: every task done more than once"></canvas>
+            <b class="more">1,000 redone</b>
+            <p>Both copied teams wrote into the first team's files. A run of its own: one round, with fewer handoffs for a task.</p>
+          </div>
+        </div>
+        <p>The controls have to fail, or the experiment does. The agents follow a rule and ask no model, because what is tested is the folder.</p>
+      </section>
+
+      <section id="how">
+        <h2>How it works</h2>
+        <ul class="steps">
+          <li>
+            <h3>Every answer carries a version</h3>
+            The folder is one append-only log with many branches, and a version is a place in it. Each machine keeps the newest
+            version it was told in its memory. So when the memory is copied, the copy knows how much of the folder it has seen.
+          </li>
+          <li>
+            <h3>The copy finds out by itself</h3>
+            virtax changes a counter in the machine's memory before it lets a copy run. The copy says what it had seen, and gets
+            a branch cut at exactly that version. What does not fit the log's own record is refused.
+          </li>
+          <li>
+            <h3>A write caught in flight is done once on each side</h3>
+            Its number is in the copied memory, and the copy sends it again under that number. If its branch has it, the copy is
+            told what it returned.
+          </li>
+          <li>
+            <h3>A team is forked at one version</h3>
+            Writes wait while the machines are captured, and reads go on. The copies that saw exactly that version go on one new
+            branch together. This is what the tool printed for the fork in the film, wrapped:
+          </li>
+        </ul>
+        <pre role="region" tabindex="0" aria-label="Output of fools-guest cut">released intact=true
+told=mch_1eab36e5807e9627b41c,
+     mch_54a9a60823917ba9aec4,
+     mch_1b9479fb7e9dc36ba569
+after=1451ms</pre>
+      </section>
+
+      <section>
+        <h2>What was checked</h2>
+        <div class="checks">
+          <div>
+            <h3>168 forks, 0 faults</h3>
+            <p>
+              Programs were forked while they wrote. Everything they were told, 133,739 appends and 32,652 reads, was held to the
+              log afterwards. With branching off, one round of the same
+              check finds 138,518 faults.
+            </p>
+          </div>
+          <div>
+            <h3>243 bugs, 238 caught</h3>
+            <p>
+              That many known bugs were planted in the code, one at a time, to see whether the tests notice. Five get through, and
+              the repository says which.
+            </p>
+          </div>
+        </div>
+        <p style="margin-top: var(--line)">
+          What it costs, at the median: an append that is safe on the server's disk takes 1.29 ms, against 0.63 ms on the machine's
+          own disk. A copy starts in 427 ms, against 137 ms without the folder. To fork three machines, writes were
+          held for 0.7 to 1.6&nbsp;s, and once for 3.3&nbsp;s.
+        </p>
+      </section>
+
+      <section>
+        <h2>What it does not do</h2>
+        <ul class="limits">
+          <li><b>No merge.</b> A fork's changes stay on its branch. You choose a world; nothing joins two.</li>
+          <li><b>Only the folder is cut at one version.</b> Messages between machines over the network are not, and an agent that is forked while it waits for a model's answer has to ask again.</li>
+          <li><b>One server, and teams of three.</b> Larger teams were not tried. All of it was measured on one virtax 0.1.26 worker.</li>
+          <li><b>Old versions are kept for good.</b> Nothing is folded away yet, so a long log takes memory and time to read again.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Try it</h2>
+        <p>The tests need Linux, Rust 1.89 or later, <code>/dev/fuse</code> and, unless you are root, <code>fusermount3</code>. They need no cluster. These are the tests of the team fork, in one process, on copies that the test makes itself:</p>
+        <pre role="region" tabindex="0" aria-label="Commands">git clone https://github.com/N-45div/fools-vm
+cd fools-vm
+cargo test -p fools-guest --test fleet</pre>
+        <p>The <a href="https://github.com/N-45div/fools-vm">repository</a> has the rest: running it on a cluster, every guarantee, everything that is not guaranteed, and what each run printed.</p>
+      </section>
+    </main>
+
+    <footer>
+      Built for the virtax holiday hackathon, with Claude as co-author. Apache 2.0.
+    </footer>
+
+    <script src="data.js"></script>
+    <script>
+      // 1,000 tasks, 40 across: done once is ink, never is an open red ring, more than once is printed twice, off register.
+      const INK = "#18232C", RED = "#B3221A", BLUE = "#1D4FD8";
+      const draw = (canvas) => {
+        const wide = canvas.clientWidth, high = canvas.clientHeight, sharp = Math.min(window.devicePixelRatio || 1, 3);
+        canvas.width = wide * sharp;
+        canvas.height = high * sharp;
+        const c = canvas.getContext("2d");
+        c.scale(sharp, sharp);
+        const x = wide / 42, y = high / 26.5;
+        const dot = (at, down, r, colour) => { c.fillStyle = colour; c.beginPath(); c.arc(at, down, r, 0, 7); c.fill(); };
+        [...window.DONE[canvas.dataset.run]].forEach((digit, task) => {
+          const times = Number(digit), at = ((task % 40) + 1.5) * x, down = (Math.floor(task / 40) + 1.25) * y, r = Math.min(x, y) * 0.36;
+          if (times === 0) { c.strokeStyle = RED; c.lineWidth = r * 0.45; c.beginPath(); c.arc(at, down, r * 0.85, 0, 7); c.stroke(); }
+          else if (times === 1) dot(at, down, r, INK);
+          else { dot(at + r * 0.75, down + r * 0.6, r, BLUE); dot(at - r * 0.25, down - r * 0.2, r, INK); }
+        });
+      };
+      const all = () => document.querySelectorAll("canvas[data-run]").forEach(draw);
+      all();
+      addEventListener("resize", all);
+    </script>
+  </body>
+</html>

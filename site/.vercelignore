@@ -1,0 +1,3 @@
+# With this file here Vercel does not read .gitignore, so the film and its poster go up.
+make.mjs
+.gitignore

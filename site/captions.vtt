@@ -1,0 +1,49 @@
+WEBVTT
+
+00:00:00.700 --> 00:00:05.710
+Three agents in three virtual machines share one folder, and a thousand tasks.
+
+00:00:06.700 --> 00:00:13.630
+A task is in one agent's memory, on the volume or on its way there, or done. No file says who has it.
+
+00:00:14.000 --> 00:00:17.070
+Now, fork the whole team, while it is working.
+
+00:00:18.800 --> 00:00:24.790
+Two copies of the team start. All three go on from the same version, and none of them sees what the others write.
+
+00:00:29.500 --> 00:00:36.730
+In every one of them, all one thousand tasks end up done, exactly once. None lost, none doubled.
+
+00:00:39.200 --> 00:00:45.470
+Is that luck? Fork the same team one machine after the other, and the three memories come from three different moments.
+
+00:00:46.500 --> 00:00:50.910
+Twenty-two tasks are nowhere. Eighteen are in two places.
+
+00:00:52.100 --> 00:00:57.410
+Eight hundred and twenty-two are never done: each copy is alone, on a branch of its own.
+
+00:00:57.900 --> 00:01:04.790
+And when the folder does not fork, every copy writes into the same files. Every task is done more than once.
+
+00:01:06.700 --> 00:01:11.050
+Every answer from the volume carries a version. The machine remembers it.
+
+00:01:11.500 --> 00:01:15.630
+virtax tells a copied machine that its memory was carried on.
+
+00:01:16.000 --> 00:01:20.010
+So it says what it had seen, and gets a branch cut exactly there.
+
+00:01:20.900 --> 00:01:25.910
+For a team, writes wait until every memory is captured. One version for all.
+
+00:01:26.400 --> 00:01:31.070
+A hundred and sixty-eight forks of programs that were writing. Zero faults.
+
+00:01:31.400 --> 00:01:35.730
+With branching off, the same check finds more than a hundred and thirty-eight thousand.
+
+00:01:37.750 --> 00:01:45.260
+Foolscap. Fork a team of agents mid-work, with the files they share. The code and the recorded runs are in the repository.
