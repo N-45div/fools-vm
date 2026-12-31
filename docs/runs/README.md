@@ -17,6 +17,7 @@ A file that ends in `-plain` is a control, with branching switched off in the se
 | `2026-12-31-11-proof-in-flight.txt` | by hand, as it says | How many appends of that run were under way at a capture, from the log |
 | `2026-12-31-11-proof-plain.txt` | `scripts/experiment 11-proof 1 8 1 plain 1000` | One round of the same, with branching off |
 | `2026-12-31-mutants-handoffs.txt` | `scripts/mutants NAME...` | Bugs planted in the two checks and in the agents |
+| `2026-12-31-mutants-others.txt` | `scripts/mutants NAME...` | All the other planted bugs, on the same code |
 | `2026-12-30-11-proof.txt`, `-plain.txt` | as above | The same proof run a day earlier, with the build before |
 | `2026-12-30-12-cost.txt` | `scripts/experiment 12-cost` | What an append and a copy cost |
 | `2026-12-30-mutants-history.txt` | `scripts/mutants NAME...` | Bugs planted in the history check |
