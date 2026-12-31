@@ -46,14 +46,14 @@ trap clean EXIT
 
 make_net() { net=$(vx network create --name "$name" --json | id_of) || exit 1; }
 
-# make_machine CONFIG [vx FLAGS...] -- COMMAND...: sets $machine once it runs.
+# make_machine CONFIG [vx FLAGS...] -- COMMAND...: sets $machine once it runs. It has $memory, or 512M.
 make_machine() {
     local config=$1 flags=() disk; shift
     while [ "$1" != -- ]; do flags+=("$1"); shift; done; shift
     disk=$(vx disk from-image docker.io/library/busybox:1.37 --name "$name-boot" --json | id_of) || exit 1
     disks+=("$disk")
     vx disk wait "$disk" >/dev/null || die "the boot disk"
-    machine=$(vx machine create "$disk" --name "$name" --memory 512M --net "eth0=$net" --service fools-guest \
+    machine=$(vx machine create "$disk" --name "$name" --memory "${memory:-512M}" --net "eth0=$net" --service fools-guest \
         --config "fools-guest=$config" "${flags[@]}" --wait --json -- "$@" | id_of) || exit 1
     machines=("$machine" "${machines[@]}")
 }

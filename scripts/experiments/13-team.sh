@@ -1,4 +1,4 @@
-# 13. A working team is forked. Three machines, an agent in each, have tasks to
+# 13. A working team is forked. A few machines, an agent in each, have tasks to
 # do between them and hand them to each other over the volume. The agents are
 # programs (`fools-guest agent`): no model is asked anything. Which task an
 # agent has is in its memory alone; what it handed on lies on the volume until
@@ -7,10 +7,10 @@
 #
 # In each round, while the team works:
 #
-#   together   a fourth machine holds the branch, all three are captured, and
-#              the points are started WORLDS times: each start is a world of
-#              three copies, which finishes the team's work by itself;
-#   one by one the first control: all three are captured again, one after the
+#   together   one more machine holds the branch, the whole team is captured, all
+#              at once, and the points are started WORLDS times: each start is a
+#              world with a copy of each, which finishes the team's work by itself;
+#   one by one the first control: the team is captured again, one after the
 #              other with no hold, as anybody can without a fleet fork, and
 #              started once.
 #
@@ -21,11 +21,11 @@
 # copied together must have every task in one place at the cut and done once;
 # those copied one by one must have lost some.
 #
-#   experiment 13-team [ROUNDS] [WORLDS] [TASKS] [HOPS] [REST] [plain]
+#   experiment 13-team [ROUNDS] [WORLDS] [TASKS] [HOPS] [REST] [held|plain] [TEAM]
 #
-# 4 rounds, 2 worlds, 1000 tasks, at most 16 handoffs of each and 4000
-# microseconds of rest after a call, if not said. OUT names a directory on the
-# host to keep the journals and the drawing of the worlds in.
+# 4 rounds, 2 worlds, 1000 tasks, at most 16 handoffs of each, 4000 microseconds
+# of rest after a call, held and a team of 3, if not said. OUT names a directory
+# on the host to keep the journals and the drawing of the worlds in.
 #
 # "plain" is the second control: the same on the service with branching switched
 # off ("plain": true in its config, with a log of its own), so that the copies
@@ -33,10 +33,9 @@
 # Then tasks must be done twice. Each line for an agent is taken by every copy of
 # it, and each hands it on: with 2 worlds a task is three at its next handoff and
 # nine at the one after. So say at most 3 or 4 HOPS with it, or it does not end.
-rounds=${1:-4} starts=${2:-2} tasks=${3:-1000} hops=${4:-16} rest=${5:-4000} how=${6:-}
-team=3
-# Rounds of looks at the two others in which an agent hears nothing before it stops: about 30 s.
-patience=$((30000000 / (2 * (rest + 1000))))
+rounds=${1:-4} starts=${2:-2} tasks=${3:-1000} hops=${4:-16} rest=${5:-4000} how=${6:-held} team=${7:-3}
+# Rounds of looks at the others in which an agent hears nothing before it stops: about 30 s.
+patience=$((30000000 / ((team - 1) * (rest + 1000))))
 failed=0
 check() { # WHAT EXPECTED SEEN
     if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: expected [$2], saw [$3]"; failed=$((failed + 1)); fi
@@ -44,6 +43,10 @@ check() { # WHAT EXPECTED SEEN
 serving() { pgrep -f 'files/bin/fools-host' | head -1; }
 ms() { echo $((($(date +%s%N) - $1) / 1000000)); }
 out=${OUT:-$(mktemp -d)}
+case $how in held | plain) ;; *) die "held or plain, not $how" ;; esac
+[ "$team" -ge 2 ] || die "a team is two agents at least"
+# virtax gives a worker's memory out once: with 512M each, one of 16 GB has room for about 30 machines.
+[ $((team * (starts + 2) + 1)) -le 24 ] || memory=256M
 mkdir -p "$out/together" "$out/apart"; : >"$out/together/manifest"; : >"$out/apart/manifest"
 work=$(mktemp -d)
 
@@ -64,10 +67,30 @@ $service agent /fools/$dir /team.journal $me $team $tasks $hops $patience $rest 
     done
 }
 # Captures the machines one after the other: sets $taken, a point for each.
-take_all() {
+take_each() {
     local it
     taken=()
     for it in "$@"; do name=$base-p$((serial = serial + 1)); capture "$it"; taken+=("$point"); done
+}
+# Captures the machines all at once: sets $taken, a point for each, in the machines' order.
+take_all() {
+    local i pids=()
+    taken=()
+    for i in $(seq $#); do
+        (
+            vx machine capture "${!i}" --name "$base-p$((serial + i))" --json </dev/null | jq -er .id >"$work/$i.point" || exit 1
+            vx point wait "$(cat "$work/$i.point")" >/dev/null && : >"$work/$i.ready"
+        ) &
+        pids+=($!)
+    done
+    wait "${pids[@]}"
+    serial=$((serial + $#))
+    for i in $(seq $#); do [ -s "$work/$i.point" ] && points=("$(cat "$work/$i.point")" "${points[@]}"); done
+    for i in $(seq $#); do
+        [ -e "$work/$i.ready" ] || die "no point of ${!i}"
+        taken+=("$(cat "$work/$i.point")")
+        rm -f "$work/$i.point" "$work/$i.ready"
+    done
 }
 # Starts a copy of each agent from its point, all at once: sets $made, in the agents' order.
 start_all() { # WORLD POINT...
@@ -140,9 +163,9 @@ for round in $(seq "$rounds"); do
     make_team "$round"
     inside "$holder" touch "/fools/$dir/go" || die "the holder cannot reach the volume"
     # A task is handed on (HOPS + 1) / 2 times at the mean, each time in two journals, and done in
-    # one: an agent's journal has about TASKS x (HOPS + 2) / 3 entries at the end. The captures
+    # one: an agent's journal has about TASKS x (HOPS + 2) / TEAM entries at the end. The captures
     # come after 15, 30, 45 and 60 in a hundred of them, in turn.
-    until_entries "${agents[0]}" $((tasks * (hops + 2) / 3 * (15 + 15 * ((round - 1) % 4)) / 100))
+    until_entries "${agents[0]}" $((tasks * (hops + 2) / team * (15 + 15 * ((round - 1) % 4)) / 100))
     say "round $round: the agents are in ${agents[*]}"
     [ "$round" != 1 ] || echo "in an agent's machine $(inside "${agents[0]}" cat /team.out)"
 
@@ -153,12 +176,12 @@ for round in $(seq "$rounds"); do
     take_all "${agents[@]}"; together=("${taken[@]}")
     inside "$holder" touch /tmp/go
     released=; for _ in $(seq 100); do released=$(inside "$holder" grep '^released ' /tmp/cut.out 2>/dev/null) && break; sleep 0.1; done
-    echo "$released" | cut -c1-200
+    echo "$released" | cut -c1-2000
     check "the hold was intact, and every agent's machine was told of the cut" "true $(printf '%s\n' "${agents[@]}" | sort | xargs)" \
         "$(sed -n 's/.* intact=\([a-z]*\).*/\1/p' <<<"$released") $(sed -n 's/.* told=\([^ ]*\).*/\1/p' <<<"$released" | tr , '\n' | sort | xargs)"
 
     # One by one: the first control, a little later. With no branches there is nothing to compare it with.
-    if [ "$how" != plain ]; then take_all "${agents[@]}"; apart=("${taken[@]}"); fi
+    if [ "$how" != plain ]; then take_each "${agents[@]}"; apart=("${taken[@]}"); fi
 
     worlds=()
     for n in $(seq "$starts"); do start_all "r$round-w$n" "${together[@]}"; worlds+=("${made[*]}"); done
