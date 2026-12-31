@@ -1,12 +1,34 @@
 # What the runs printed
 
 Each file is the whole output of one run, less the progress lines of the `vx` command.
-All ran on one virtax 0.1.26 worker with 4 virtual CPUs and 16 GB, itself a virtual
-machine. `mch_`, `pnt_` and `net_` words name machines, points and networks that were
-removed at the end of the run.
+All ran on one worker with 4 virtual CPUs and 16 GB, itself a virtual machine: the first
+table on virtax 0.1.29, the second on 0.1.26. `mch_`, `pnt_` and `net_` words name
+machines, points and networks that were removed at the end of the run.
 
-A file that ends in `-plain` is a control, with branching switched off in the service.
-**The check in it says NOT SOUND because it must**: `13-team` counts that as a pass.
+`no-branches` and a file that ends in `-plain` are controls, with branching switched off
+in the service.
+**The check in them says NOT SOUND because it must**: `13-team` counts that as a pass.
+
+## With the raw log beside them
+
+These four are the table at the head of the main README. [`raw`](raw) has, under the same name, the
+volume's whole log and the journal of every agent, first teams and copies. `scripts/recount`
+counts them again, from the first byte of each log, with Python and nothing else.
+
+| File | Made by | What it is |
+|---|---|---|
+| `2026-12-31-teams-of-three.txt` | `scripts/experiment 13-team 4 2 1000 16 4000` | Four rounds, two teams from each cut |
+| `2026-12-31-teams-of-eight.txt` | `scripts/experiment 13-team 2 4 1000 16 4000 held 8` | Two rounds, four teams from each cut; the service is killed under 49 machines |
+| `2026-12-31-twelve-copies.txt` | `scripts/experiment 13-team 1 12 1000 16 4000 held 3` | One round, twelve teams from one cut |
+| `2026-12-31-no-branches.txt` | `scripts/experiment 13-team 1 2 1000 3 4000 plain` | The control: a share that does not branch |
+
+A raw file is `volume.log`, a `manifest` (machine, the machine it is a copy of or `-`, team, number
+of the agent, directory) and `MACHINE.journal`, in `together` for the first teams and those copied under a
+hold, and in `apart` for those copied one by one. The forms are in `crates/fools-store/src/log.rs`
+(the log's frames), `codec.rs` beside it (what is in them), `crates/fools-host/src/handoffs.rs` (the
+manifest) and `crates/fools-proto/src/handoff.rs` (the journals).
+
+## The runs before them
 
 | File | Made by | What it is |
 |---|---|---|

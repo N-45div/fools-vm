@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""Counts a 13-team run again from its raw log and the agents' journals.
+
+    scripts/recount                 every run in docs/runs/raw
+    scripts/recount FILE...         these: .tar.xz or .tgz, or a directory
+    scripts/recount --plant [FILE]  first does harm to what it read, in memory, one harm
+                                    at a time: each must be noticed
+
+It needs Python 3 (3.12 and 3.14 were tried) and nothing else: no build, no cluster, no
+network. It shares no code with `fools-host handoffs`, the check the runs themselves were
+held to. It reads the log from its first byte by the format in crates/fools-store/src/codec.rs, and asks:
+
+  - is every frame whole, by its checksum, and does every version follow the one before;
+  - has any branch one operation's number twice, its past before the fork included;
+  - for every copied team: at the version its branch was cut at, where was each task? In
+    one agent's memory (its journal says), on the volume and not yet read, in an append
+    that had not returned, or done? It must be one place;
+  - at the end, how often does the log say that each task was done? It must be once.
+
+A team "held" was forked as one. "one by one" and "no branches" are the controls: they
+have to break the law, or this program, or the experiment, cannot tell. It leaves with 0
+if the held teams keep the law and the controls break it.
+"""
+import collections, io, pathlib, struct, sys, tarfile, zlib
+
+LINE = 34  # bytes of one line of an outbox: "TASK HOP FROM TO TAG\n"
+Line = collections.namedtuple("Line", "seq task hop frm to tag")
+Member = collections.namedtuple("Member", "machine parent world agent dir")
+
+
+class Broken(Exception):
+    """The log or a journal is not what its format says."""
+
+
+# ---- the log ---------------------------------------------------------------------------
+
+
+class Bytes:
+    def __init__(self, data):
+        self.data, self.at = data, 0
+
+    def take(self, n):
+        if self.at + n > len(self.data):
+            raise Broken("an entry ends too early")
+        self.at += n
+        return self.data[self.at - n : self.at]
+
+    def get(self, form):
+        return struct.unpack("<" + form, self.take(struct.calcsize("<" + form)))[0]
+
+    def text(self):
+        return self.take(self.get("I"))
+
+    def maybe(self, form):
+        return self.get(form) if self.get("B") else None
+
+
+class Log:
+    """Branches and their records. A branch: (its parent, the version it was cut at, its key)."""
+
+    def __init__(self, data):
+        self.size, self.frames = len(data), 0
+        self.branches, self.records = {0: (None, 0, "")}, {0: []}
+        if data[:16] != b"FOOLSLOG\x01" + bytes(7):
+            raise Broken("this is no log")
+        at = 16
+        while at < len(data):
+            head = data[at : at + 12]
+            if len(head) < 12 or head[:4] != b"\xf0\x01\x5c\xa9":
+                raise Broken(f"no frame at byte {at}")
+            size, said = struct.unpack("<II", head[4:])
+            payload = data[at + 12 : at + 12 + size]
+            # The checksum covers where the frame lies too.
+            if len(payload) != size or zlib.crc32(struct.pack("<QI", at, size) + payload) != said:
+                raise Broken(f"the frame at byte {at} is damaged")
+            self.entries(Bytes(payload))
+            self.frames += 1
+            at += 12 + size
+
+    def entries(self, r):
+        while r.at < len(r.data):
+            kind = r.get("B")
+            if kind == 2:
+                branch, parent, seq, key = r.get("Q"), r.get("Q"), r.get("Q"), r.text().decode()
+                if branch in self.branches or parent not in self.branches or seq > self.tip(parent):
+                    raise Broken(f"branch {branch} is made twice, or from what is not there")
+                self.branches[branch], self.records[branch] = (parent, seq, key), []
+            elif kind == 1:
+                branch, seq, number = r.get("Q"), r.get("Q"), (r.take(16), r.get("Q"))
+                r.get("q")  # the time
+                made, value = r.get("B"), r.get("Q")
+                if branch not in self.branches or seq != self.tip(branch) + 1:
+                    raise Broken(f"version {seq} of branch {branch} does not follow the one before")
+                self.records[branch].append((seq, number, self.op(r), value if made == 1 else None))
+            else:
+                raise Broken(f"there is no entry of kind {kind}")
+
+    @staticmethod
+    def op(r):
+        kind = r.get("B")
+        if kind in (1, 2):
+            op = (r.get("Q"), r.text(), r.get("I"))
+        elif kind == 3:
+            op = (r.get("Q"), r.get("Q"), r.text())
+        elif kind == 4:
+            op = (r.get("Q"), r.get("Q"))
+        elif kind in (5, 6):
+            op = (r.get("Q"), r.text())
+        elif kind == 7:
+            op = (r.get("Q"), r.text(), r.get("Q"), r.text())
+        elif kind == 8:
+            op = (r.get("Q"), r.maybe("I"), r.maybe("q"), r.maybe("q"))
+        elif kind == 0:
+            op = ()
+        else:
+            raise Broken(f"there is no operation of kind {kind}")
+        return (kind,) + op
+
+    def tip(self, branch):
+        return self.records[branch][-1][0] if self.records[branch] else self.branches[branch][1]
+
+    def history(self, branch):
+        """Every record a branch has, its past before the fork first."""
+        chain, until = [], None
+        while branch is not None:
+            parent, cut, _ = self.branches[branch]
+            own = self.records[branch]
+            chain.append(own if until is None else [record for record in own if record[0] <= until])
+            until = cut if until is None else min(until, cut)
+            branch = parent
+        return [record for own in reversed(chain) for record in own]
+
+    def twice(self):
+        """Operations whose number is in one branch's history more than once."""
+        found = 0
+        for branch in self.branches:
+            numbers = [number for _, number, _, _ in self.history(branch)] if self.records[branch] else []
+            found += len(numbers) - len(set(numbers))
+        return found
+
+    def home(self, machine):
+        """The branch of a machine: its own, that of the team it is a copy in, or the first."""
+        for branch, (_, _, key) in self.branches.items():
+            if key == machine:
+                return branch
+            if key.startswith("member:"):
+                _, token, n, length, ids = key.split(":", 4)
+                if ids[int(length) :] == machine:
+                    team = f"fleet:{token}:{n}"
+                    return next(b for b, (_, _, other) in self.branches.items() if other == team)
+        return 0
+
+
+# ---- a run -----------------------------------------------------------------------------
+
+
+class Run:
+    def __init__(self, name, files):
+        self.name = name
+        self.log = Log(files["volume.log"])
+        self.members, self.journals, self.boxes = {}, {}, {}
+        for part in ("together", "apart"):
+            text = files.get(part + "/manifest", b"").decode()
+            rows = [Member(m, p, w, int(a), d) for m, p, w, a, d in (line.split() for line in text.splitlines())]
+            self.members[part] = rows
+            for row in rows:
+                self.journals[row.machine] = [entry.split(" ") for entry in files[f"{part}/{row.machine}.journal"].decode().splitlines()]
+
+    def outboxes(self, branch, directory, team):
+        """What each agent of a team wrote, as one branch has it: a list of lines for each."""
+        key = (branch, directory)
+        if key in self.boxes:
+            return self.boxes[key]
+        history = self.log.history(branch)
+        made = {(op[1], op[2]): ino for _, _, op, ino in history if op[0] in (1, 2)}
+        at = 1  # the root
+        for part in directory.split("/"):
+            at = made.get((at, part.encode()))
+        inos = {made.get((at, f"out-{agent}".encode())): agent for agent in range(1, team + 1)}
+        inos.pop(None, None)
+        boxes = {agent: [] for agent in range(1, team + 1)}
+        for seq, _, op, _ in history:
+            if op[0] in (3, 4) and op[1] in inos:
+                box = boxes[inos[op[1]]]
+                if op[0] == 4 or op[2] != len(box) * LINE or len(op[3]) != LINE:
+                    raise Broken(f"version {seq} of branch {branch} is no append of one line")
+                task, hop, frm, to, tag = op[3].decode().split()
+                box.append(Line(seq, int(task), int(hop), int(frm), int(to), tag))
+        self.boxes[key] = boxes
+        return boxes
+
+    def team(self, members):
+        """Counts one team: (tasks, tasks in no place and in two at its cut or None, how often each was done)."""
+        members = sorted(members, key=lambda member: member.agent)
+        begin = self.journals[members[0].machine][0]
+        team, tasks = int(begin[3]), int(begin[4])
+        if [member.agent for member in members] != list(range(1, team + 1)):
+            raise Broken(f"{members[0].world} is no whole team")
+        places, done, cuts = collections.Counter(), collections.Counter(), 0
+        for member in members:
+            branch = self.log.home(member.machine)
+            boxes = self.outboxes(branch, member.dir, team)
+            mine = boxes[member.agent]
+            done.update(line.task for line in mine if line.to == 0)
+            again = next((entry for entry in self.journals[member.machine] if entry[0] == "again"), None)
+            if branch == 0 or again is None:
+                continue
+            cuts += 1
+            cut = self.log.branches[branch][1]
+            _, _, call, hands, read = again
+            read = [int(count) for count in read.split(",")]
+            # In its memory; done by it; and in its hands inside a call the volume had not had yet.
+            places.update(int(task.split(".")[0]) for task in hands.split(",") if task != "-")
+            places.update(line.task for line in mine if line.seq <= cut and line.to == 0)
+            if call != "-":
+                task, hop, frm, to, tag = call.split(".")
+                task, hop, to = int(task), int(hop), int(to)
+                if not any(line.seq <= cut and (line.task, line.hop, line.to, line.tag) == (task, hop, to, tag) for line in mine):
+                    places[task] += 1
+            # On the volume: written for it by another, and beyond what it had read.
+            for other, box in boxes.items():
+                if other != member.agent:
+                    places.update(line.task for line in box[read[other - 1] :] if line.seq <= cut and line.to == member.agent)
+        everyone = range(1, tasks + 1)
+        at_cut = None
+        if cuts == team:
+            at_cut = (sum(places[task] == 0 for task in everyone), sum(places[task] > 1 for task in everyone))
+        return tasks, team, at_cut, [done[task] for task in everyone]
+
+    def rows(self):
+        """The table: for each way of copying, what became of all its teams together."""
+        table = collections.OrderedDict()
+        for part, how in (("together", "held"), ("apart", "one by one")):
+            worlds = collections.OrderedDict()
+            for member in self.members[part]:
+                worlds.setdefault(member.world, []).append(member)
+            for members in worlds.values():
+                copied = members[0].parent != "-"
+                if not copied and part == "apart":
+                    continue  # the first teams, listed a second time
+                tasks, team, at_cut, done = self.team(members)
+                name = "the first teams" if not copied else how if self.log.home(members[0].machine) else "no branches"
+                row = table.setdefault((name, team), collections.Counter())
+                row.update(teams=1, tasks=tasks, once=sum(n == 1 for n in done), never=sum(n == 0 for n in done), more=sum(n > 1 for n in done))
+                if at_cut:
+                    row.update(asked=tasks, nowhere=at_cut[0], two=at_cut[1])
+        return table
+
+    def verdict(self, table):
+        """What is wrong: held teams must keep the law, and the controls must break it."""
+        wrong = []
+        numbers = self.log.twice()
+        if numbers:
+            wrong.append(f"{numbers} operations are in a branch twice")
+        plain = any(name == "no branches" for name, _ in table)
+        for (name, _), row in table.items():
+            kept = row["once"] == row["tasks"] and not row["nowhere"] and not row["two"]
+            if name == "held" and not (kept and row["asked"] == row["tasks"]):
+                wrong.append("a held team did not keep the law")
+            if name == "the first teams" and not kept and not plain:
+                wrong.append("a first team did not keep the law")
+            if name in ("one by one", "no branches") and kept:
+                wrong.append(f"the control ({name}) kept the law: it had to break it")
+        if not any(name in ("held", "no branches") for name, _ in table):
+            wrong.append("no team was copied")
+        return wrong
+
+
+def show(run, table):
+    log = run.log
+    print(f"\n{run.name}: {log.size:,} bytes, {log.frames:,} frames, every checksum right; "
+          f"{sum(map(len, log.records.values())):,} operations on {len(log.branches)} branches")
+    print(f"  {'copied':16}{'team of':>8}{'teams':>7}{'tasks':>9} | {'as copied: nowhere':>19}{'in two places':>15} | {'at the end: once':>17}{'never':>8}{'more':>7}")
+    for (name, team), row in table.items():
+        nowhere, two = (f"{row['nowhere']:,}", f"{row['two']:,}") if row["asked"] else ("-", "-")
+        print(f"  {name:16}{team:>8}{row['teams']:>7}{row['tasks']:>9,} | {nowhere:>19}{two:>15} | {row['once']:>17,}{row['never']:>8,}{row['more']:>7,}")
+
+
+# ---- harm, to see that it is noticed ---------------------------------------------------
+
+
+def harms(files):
+    """Each: what is done, and to what. A copied team's own lines are what is harmed."""
+
+    def copied(run):
+        """The held team's branch that was made last, and which of its records say that a task is done."""
+        rows = [member for member in run.members["together"] if member.parent != "-" and run.log.home(member.machine)]
+        branch = run.log.home(rows[-1].machine)
+        records = run.log.records[branch]
+        return rows, branch, records, [i for i, (_, _, op, _) in enumerate(records) if op[0] == 3 and op[3][14:16] == b"00"]
+
+    def other_task(run):
+        _, _, records, done = copied(run)
+        seq, number, op, made = records[done[-1]]
+        first = records[done[0]][2][3]
+        records[done[-1]] = (seq, number, op[:3] + (first[:6] + op[3][6:],), made)
+
+    def earlier_cut(run):
+        _, branch, _, _ = copied(run)
+        parent, cut, key = run.log.branches[branch]
+        run.log.branches[branch] = (parent, cut - 40, key)
+
+    def forgotten(run):
+        rows, _, _, _ = copied(run)
+        again = next(entry for entry in run.journals[rows[-1].machine] if entry[0] == "again")
+        again[3] = again[3].split(",", 1)[1]
+
+    def sent_twice(run):
+        _, _, records, _ = copied(run)
+        seq, _, op, made = records[-1]
+        records[-1] = (seq, records[-2][1], op, made)
+
+    return [
+        ("a line that says a task is done names another task", other_task),
+        ("a team's branch is cut 40 versions before its memories", earlier_cut),
+        ("a copy's memory has forgotten one task", forgotten),
+        ("an operation is done a second time under its number", sent_twice),
+    ]
+
+
+def plant(name, files):
+    print(f"\n{name}: harm is done to what was read, one harm at a time")
+    missed = 0
+    log = files["volume.log"]
+    middle = len(log) // 2
+    try:
+        Log(log[:middle] + bytes([log[middle] ^ 1]) + log[middle + 1 :])
+        noticed = None
+    except Broken as why:
+        noticed = str(why)
+    results = [("one bit of the log is turned over", noticed)]
+    for what, harm in harms(files):
+        run = Run(name, files)
+        harm(run)
+        try:
+            wrong = run.verdict(run.rows())
+        except Broken as why:
+            wrong = [str(why)]
+        results.append((what, "; ".join(wrong)))
+    for what, noticed in results:
+        print(f"  {'noticed' if noticed else 'MISSED '}  {what}{': ' + noticed if noticed else ''}")
+        missed += not noticed
+    return missed
+
+
+# ---- which runs ------------------------------------------------------------------------
+
+
+def files_of(path):
+    if path.is_dir():
+        return {str(file.relative_to(path).as_posix()): file.read_bytes() for file in path.rglob("*") if file.is_file()}
+    with tarfile.open(fileobj=io.BytesIO(path.read_bytes())) as tar:
+        return {pathlib.PurePosixPath(entry.name).as_posix(): tar.extractfile(entry).read() for entry in tar if entry.isfile()}
+
+
+def main(arguments):
+    planting = "--plant" in arguments
+    paths = [pathlib.Path(word) for word in arguments if word != "--plant"]
+    if not paths:
+        paths = sorted((pathlib.Path(__file__).resolve().parent.parent / "docs/runs/raw").glob("*.tar.xz"))
+    if not paths or any(str(path).startswith("-") for path in paths):
+        print(__doc__)
+        return 2
+    failed = 0
+    for path in paths:
+        name, files = path.name.split(".tar")[0], files_of(path)
+        try:
+            if planting:
+                # Only a run that held a team has one to harm.
+                if b"fleet:" in files["volume.log"]:
+                    failed += plant(name, files)
+                continue
+            run = Run(name, files)
+            table = run.rows()
+            show(run, table)
+            wrong = run.verdict(table)
+        except Broken as why:
+            wrong = [str(why)]
+            print(f"\n{name}:")
+        for why in wrong:
+            print(f"  WRONG: {why}")
+        failed += len(wrong)
+    if planting:
+        print(f"\n{'every harm was noticed' if not failed else f'{failed} harms were MISSED'}")
+    else:
+        print(f"\n{'the held teams keep the law, and the controls break it' if not failed else 'NOT SOUND'}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
