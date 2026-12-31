@@ -1,0 +1,23 @@
+{
+  "voice": "rex",
+  "speed": 1.0,
+  "replace": { "virtax": "/ˈvɜːrtæks/", "Foolscap": "/ˈfuːlskæp/" },
+  "lines": [
+    { "id": "v01", "at": 0.7, "until": 6.4, "text": "Three agents in three virtual machines share one folder, and a thousand tasks." },
+    { "id": "v02", "at": 6.7, "until": 13.5, "text": "A task is in one agent's memory, on the volume or on its way there, or done. No file says who has it." },
+    { "id": "v03", "at": 14.0, "until": 18.2, "text": "Now, fork the whole team, while it is working." },
+    { "id": "v04", "at": 18.8, "until": 27.4, "text": "Two copies of the team start. All three go on from the same version, and none of them sees what the others write." },
+    { "id": "v05", "at": 29.5, "until": 36.6, "text": "In every one of them, all one thousand tasks end up done, exactly once. None lost, none doubled." },
+    { "id": "v06", "at": 39.2, "until": 46.1, "text": "Is that luck? Fork the same team one machine after the other, and the three memories come from three different moments." },
+    { "id": "v07", "at": 46.5, "until": 51.6, "text": "{lost} tasks are nowhere. {twice} are in two places." },
+    { "id": "v08", "at": 52.1, "until": 57.2, "text": "{never} are never done: each copy is alone, on a branch of its own." },
+    { "id": "v09", "at": 57.9, "until": 66.1, "text": "And when the folder does not fork, every copy writes into the same files. Every task is done more than once." },
+    { "id": "v10", "at": 66.7, "until": 71.3, "text": "Every answer from the volume carries a version. The machine remembers it." },
+    { "id": "v11", "at": 71.5, "until": 75.9, "text": "virtax tells a copied machine that its memory was carried on." },
+    { "id": "v12", "at": 76.0, "until": 80.7, "text": "So it says what it had seen, and gets a branch cut exactly there." },
+    { "id": "v13", "at": 80.9, "until": 86.0, "text": "For a team, writes wait until every memory is captured. One version for all." },
+    { "id": "v14", "at": 86.4, "until": 91.2, "text": "{forks} forks of programs that were writing. Zero faults." },
+    { "id": "v15", "at": 91.4, "until": 96.6, "text": "With branching off, the same check finds more than {off} thousand." },
+    { "id": "v16", "at": 97.75, "until": 105.2, "text": "Foolscap. Fork a team of agents mid-work, with the files they share. The code and the recorded runs are in the repository." }
+  ]
+}

@@ -1,0 +1,101 @@
+{
+ "voice": "rex",
+ "lines": [
+  {
+   "id": "v01",
+   "from": 0.7,
+   "to": 5.41,
+   "text": "Three agents in three virtual machines share one folder, and a thousand tasks."
+  },
+  {
+   "id": "v02",
+   "from": 6.7,
+   "to": 13.33,
+   "text": "A task is in one agent's memory, on the volume or on its way there, or done. No file says who has it."
+  },
+  {
+   "id": "v03",
+   "from": 14.0,
+   "to": 16.77,
+   "text": "Now, fork the whole team, while it is working."
+  },
+  {
+   "id": "v04",
+   "from": 18.8,
+   "to": 24.49,
+   "text": "Two copies of the team start. All three go on from the same version, and none of them sees what the others write."
+  },
+  {
+   "id": "v05",
+   "from": 29.5,
+   "to": 36.43,
+   "text": "In every one of them, all one thousand tasks end up done, exactly once. None lost, none doubled."
+  },
+  {
+   "id": "v06",
+   "from": 39.2,
+   "to": 45.17,
+   "text": "Is that luck? Fork the same team one machine after the other, and the three memories come from three different moments."
+  },
+  {
+   "id": "v07",
+   "from": 46.5,
+   "to": 50.61,
+   "text": "Twenty-two tasks are nowhere. Eighteen are in two places."
+  },
+  {
+   "id": "v08",
+   "from": 52.1,
+   "to": 57.11,
+   "text": "Eight hundred and twenty-two are never done: each copy is alone, on a branch of its own."
+  },
+  {
+   "id": "v09",
+   "from": 57.9,
+   "to": 64.49,
+   "text": "And when the folder does not fork, every copy writes into the same files. Every task is done more than once."
+  },
+  {
+   "id": "v10",
+   "from": 66.7,
+   "to": 70.75,
+   "text": "Every answer from the volume carries a version. The machine remembers it."
+  },
+  {
+   "id": "v11",
+   "from": 71.5,
+   "to": 75.33,
+   "text": "virtax tells a copied machine that its memory was carried on."
+  },
+  {
+   "id": "v12",
+   "from": 76.0,
+   "to": 79.71,
+   "text": "So it says what it had seen, and gets a branch cut exactly there."
+  },
+  {
+   "id": "v13",
+   "from": 80.9,
+   "to": 85.61,
+   "text": "For a team, writes wait until every memory is captured. One version for all."
+  },
+  {
+   "id": "v14",
+   "from": 86.4,
+   "to": 90.77,
+   "text": "A hundred and sixty-eight forks of programs that were writing. Zero faults."
+  },
+  {
+   "id": "v15",
+   "from": 91.4,
+   "to": 95.43,
+   "text": "With branching off, the same check finds more than a hundred and thirty-eight thousand."
+  },
+  {
+   "id": "v16",
+   "from": 97.75,
+   "to": 104.96,
+   "text": "Foolscap. Fork a team of agents mid-work, with the files they share. The code and the recorded runs are in the repository."
+  }
+ ]
+}

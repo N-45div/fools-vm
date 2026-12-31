@@ -3,7 +3,7 @@
 ```text
 GOAL:    a systems engineer understands in 100 s what forks here that did not fork before, and
          believes it, because every move on screen is a line of a real log.
-OUTPUT:  HyperFrames, 1920 x 1080, 30 fps, 105.5 s, no voice and no music
+OUTPUT:  HyperFrames, 1920 x 1080, 30 fps, 105.5 s, a voice and no music
 LOOK:    a sheet of foolscap: ruled legal paper (#F3E2A0), rules #A9BFC4 every 25 units, one red
          margin line #C9524A, on a desk of blotter green (#1D3A34, flat, no gradient).
          Ink #18232C. Lost = red #C8281E, a hole in the paper. Doubled = blue #1D4FD8, two dots
@@ -20,6 +20,8 @@ MOTION:  a fork is a carbon copy: sheets slide out from under the first, 1.25 an
          Dots move because a line of the log moves them. Text lands and is still.
 SOUND:   the run itself: a pencil tick for each task that is done, as its dot lands, each world in
          its own place from left to right. A thud where something is held, captured or lost.
+VOICE:   one narrator, generated: xAI's Grok, the voice Rex. It says what is seen when it is seen,
+         and every number it says is on screen. While it speaks the ticks are at 0.35.
 BANNED:  glow, gradients, cards in a row, a mock dashboard, a terminal typing by itself,
          invented numbers, "first" and "only" as claims, any other project's name.
 ```
@@ -29,6 +31,11 @@ The dots are drawn from `assets/data.js`, which `make-data.mjs` cuts from the dr
 task was as its team was copied. Nothing in it is simulated. `make-sound.mjs` makes the sound from
 the same file, and `assets/facts.js` has the other numbers, each from a file in `docs/runs`, but
 for the count of planted bugs, which is that of `scripts/mutants`.
+
+What the voice says, and when, is in `narration.json`; its numbers are filled in from the same two
+files. `make-voice.py` has it spoken, lays each line at its time in `assets/voice.m4a`, and writes the
+ticks' volume into `index.html`. It needs an xAI API key in `XAI_API_KEY`, and stops if a line runs
+past the time it is given. The voice is in the repository, so a render does not need the key.
 
 | Shot | Seconds | What is seen | What is read |
 |---|---|---|---|
@@ -43,4 +50,5 @@ for the count of planted bugs, which is that of `scripts/mutants`.
 
 ```sh
 node make-data.mjs RUN-DIR PLAIN-RUN-DIR && node make-sound.mjs && npm run render
+python make-voice.py    # when narration.json or a number changes
 ```
