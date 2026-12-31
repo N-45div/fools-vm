@@ -9,6 +9,8 @@
 //! * [`fleet`]: how the volume's record says which copies of a fleet go on together.
 //! * [`check`]: reads a copy of the volume's log again and checks what the store
 //!   promises and one promise of the service; `fools-host check LOG`.
+//! * [`handoffs`]: holds a team's memories and the volume to one law, that a task is in one
+//!   place and is done once; `fools-host handoffs LOG DIR`.
 //! * [`tree`]: the branches of a log as a tree, with fleets; `fools-host tree LOG`.
 //!
 //! `docs/service.md` says what machines can count on.
@@ -17,6 +19,7 @@ pub mod check;
 pub mod committer;
 pub mod flags;
 pub mod fleet;
+pub mod handoffs;
 pub mod history;
 mod log;
 pub mod server;

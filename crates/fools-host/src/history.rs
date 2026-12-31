@@ -140,14 +140,14 @@ impl Report {
 }
 
 /// The faults of one machine as they are found.
-struct Faults<'a> {
-    report: &'a mut Report,
-    machine: &'a str,
-    of: HashMap<&'static str, usize>,
+pub(crate) struct Faults<'a> {
+    pub(crate) report: &'a mut Report,
+    pub(crate) machine: &'a str,
+    pub(crate) of: HashMap<&'static str, usize>,
 }
 
 impl Faults<'_> {
-    fn add(&mut self, class: &'static str, what: impl FnOnce() -> String) {
+    pub(crate) fn add(&mut self, class: &'static str, what: impl FnOnce() -> String) {
         *self.report.faults.entry(class).or_default() += 1;
         let told = self.of.entry(class).or_default();
         *told += 1;
@@ -182,7 +182,7 @@ pub fn machines(dir: &Path) -> anyhow::Result<Vec<Machine>> {
 
 /// Where the log has a machine.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     /// It has no branch: it is on the main one.
     Main,
     /// A branch of its own, with its id for a key.
@@ -192,18 +192,18 @@ enum Kind {
 }
 
 #[derive(Clone)]
-struct Place {
-    kind: Kind,
-    branch: BranchId,
+pub(crate) struct Place {
+    pub(crate) kind: Kind,
+    pub(crate) branch: BranchId,
     /// What the branch was cut from, and at which version.
-    from: Option<Version>,
+    pub(crate) from: Option<Version>,
     /// For a world: the machine the mark says this one is a copy of.
     of: Option<String>,
 }
 
 /// Where a machine is by the log's own record: the branch with its id for a key, or the world
 /// its mark names; else the main branch.
-fn place_of(branches: &[BranchInfo], id: &str) -> Place {
+pub(crate) fn place_of(branches: &[BranchInfo], id: &str) -> Place {
     if let Some(own) = branches.iter().find(|info| info.key.as_deref() == Some(id)) {
         return Place { kind: Kind::Own, branch: own.id, from: own.parent, of: None };
     }
@@ -219,7 +219,7 @@ fn place_of(branches: &[BranchInfo], id: &str) -> Place {
 }
 
 /// The inode of `path` at a version, if it is there.
-fn find(store: &impl Store, at: Version, path: &str) -> Option<Ino> {
+pub(crate) fn find(store: &impl Store, at: Version, path: &str) -> Option<Ino> {
     path.split('/')
         .filter(|part| !part.is_empty())
         .try_fold(ROOT_INO, |directory, name| store.lookup(at, directory, name.as_bytes()).ok().map(|attr| attr.ino))
@@ -230,7 +230,7 @@ fn size(store: &impl Store, at: Version, ino: Ino) -> u64 {
     store.getattr(at, ino).map_or(0, |attr| attr.size)
 }
 
-fn whole(store: &impl Store, at: Version, ino: Ino) -> Result<Vec<u8>, Error> {
+pub(crate) fn whole(store: &impl Store, at: Version, ino: Ino) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     loop {
         let more = store.read(at, ino, bytes.len() as u64, MAX_IO)?;
@@ -287,7 +287,12 @@ pub fn check(store: &impl Store, machines: &[Machine]) -> Report {
             }
         }
     }
-    // Two fleets of the manifest are two worlds.
+    two_worlds(worlds, &mut report);
+    report
+}
+
+/// Two fleets of the manifest are two worlds.
+pub(crate) fn two_worlds(worlds: HashMap<&str, BranchId>, report: &mut Report) {
     let mut seen: HashMap<BranchId, &str> = HashMap::new();
     for (fleet, branch) in worlds {
         if let Some(other) = seen.insert(branch, fleet) {
@@ -295,11 +300,10 @@ pub fn check(store: &impl Store, machines: &[Machine]) -> Report {
             report.told.push(format!("fleet {fleet} placement: it is on branch {}, and so is fleet {other}", branch.0));
         }
     }
-    report
 }
 
 /// Whether the log has the machine where the manifest says it must be.
-fn placed<'a>(machine: &'a Machine, place: &Place, parent: Option<&Place>, worlds: &mut HashMap<&'a str, BranchId>, faults: &mut Faults) {
+pub(crate) fn placed<'a>(machine: &'a Machine, place: &Place, parent: Option<&Place>, worlds: &mut HashMap<&'a str, BranchId>, faults: &mut Faults) {
     let from = place.from.map(|from| from.branch);
     let parents = parent.map(|parent| parent.branch);
     match (&machine.parent, &machine.fleet, place.kind) {

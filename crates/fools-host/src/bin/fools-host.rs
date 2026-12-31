@@ -1,7 +1,8 @@
 //! fools-host: the process a virtax worker runs for `[[cluster.host_services]]`.
 //! `fools-host check LOG` instead reads a copy of a volume's log and says whether it is sound,
 //! `fools-host tree LOG` shows its branches as a tree, and `fools-host history LOG DIR` holds
-//! the journals of the witnesses in DIR to it.
+//! the journals of the witnesses in DIR to it, and `fools-host handoffs LOG DIR [FILE]` those of
+//! teams of agents.
 
 use anyhow::{Context, Result};
 use fools_host::flags::{Config, Flags};
@@ -24,6 +25,12 @@ async fn main() -> Result<()> {
     if let [word, log, dir] = arguments.as_slice() {
         if word == "history" {
             let sound = fools_host::history::run(std::path::Path::new(log), std::path::Path::new(dir))?;
+            std::process::exit(i32::from(!sound));
+        }
+    }
+    if let [word, log, dir, rest @ ..] = arguments.as_slice() {
+        if word == "handoffs" && rest.len() <= 1 {
+            let sound = fools_host::handoffs::run(std::path::Path::new(log), std::path::Path::new(dir), rest.first().map(std::path::Path::new))?;
             std::process::exit(i32::from(!sound));
         }
     }
