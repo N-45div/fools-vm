@@ -81,9 +81,9 @@ tested is the volume. The raw output is in [`docs/runs`](docs/runs/README.md).
 **What it costs** ([`12-cost`](scripts/experiments/12-cost.sh)): an append that is safe on the disk of
 the worker, the server that runs the machines, when it returns takes 1.29 ms at the median,
 against 0.63 ms for `write` and `fdatasync` on the machine's own disk. A copy starts in 427 ms,
-against 137 ms for a machine without the volume. Writes waited 0.3 to 0.8 s in a hold for two
-machines (`11-proof`). In one for three (`13-team`, 17 holds in five runs) they waited 0.7 to
-1.6 s, and once 3.3 s.
+against 137 ms for a machine without the volume. A hold, in which writes wait, lasted 0.3 to
+0.8 s for two machines (`11-proof`). For three (`13-team`, 17 holds in five runs) it lasted 0.7
+to 1.6 s, and once 3.3 s.
 
 All of it was measured on one worker: 4 virtual CPUs, 16 GB, itself a virtual machine,
 virtax 0.1.26.
@@ -142,6 +142,7 @@ promises are in [`DESIGN.md`](crates/fools-store/DESIGN.md).
 | [`scripts/experiments`](scripts/experiments) | 13 experiments on a real cluster; each makes what it needs and removes it again |
 | [`scripts/mutants`](scripts/mutants) | Plants known bugs one at a time and reports whether the tests notice |
 | [`video`](video/SPEC.md) | The film's source. Its dots are lines of the log of a `13-team` run |
+| [`site`](site) | The page at [foolscap.dev](https://foolscap.dev), with the film |
 
 If you read one file, read [`committer.rs`](crates/fools-host/src/committer.rs): it is the one
 thread that writes, and it decides which branch a machine is on. If you read one test,
