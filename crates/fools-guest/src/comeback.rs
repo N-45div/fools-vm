@@ -61,10 +61,13 @@ unsafe impl Sync for Page {}
 
 impl Page {
     pub fn open() -> io::Result<Self> {
-        let (memory, offset) = match std::env::var_os(STAND_IN) {
-            Some(file) => (File::open(file)?, 0),
-            None => (File::open("/dev/mem")?, AT),
-        };
+        match std::env::var_os(STAND_IN) {
+            Some(file) => Self::map(&File::open(file)?, 0),
+            None => Self::map(&File::open("/dev/mem")?, AT),
+        }
+    }
+
+    fn map(memory: &File, offset: libc::off_t) -> io::Result<Self> {
         // SAFETY: a new read-only shared mapping at an address the kernel picks.
         let at = unsafe { libc::mmap(std::ptr::null_mut(), LENGTH, libc::PROT_READ, libc::MAP_SHARED, memory.as_raw_fd(), offset) };
         if at == libc::MAP_FAILED {
@@ -118,9 +121,93 @@ impl Restored {
     }
 }
 
+/// For a program in a machine that has to know whether its memory was carried on: what it was
+/// told last. It asks the page, which says so before the memory runs again. Where a program may
+/// not map that, it asks the guest module, whose word came 10 to 76 ms later when we measured it.
+#[derive(Default)]
+pub struct Memory {
+    page: Option<Page>,
+    module: Option<Restored>,
+    told: Option<String>,
+}
+
+impl Memory {
+    pub fn open() -> Self {
+        let page = Page::open().ok();
+        Self::of(page, Restored::open().ok())
+    }
+
+    fn of(page: Option<Page>, module: Option<Restored>) -> Self {
+        let mut memory = Self { page, module, told: None };
+        memory.told = memory.word();
+        memory
+    }
+
+    /// `None` where nothing tells, or the one that does could not be read this time.
+    fn word(&self) -> Option<String> {
+        match (&self.page, &self.module) {
+            (Some(page), _) => page.told().map(|told| format!("{} {}", told.sequence, told.time)),
+            (None, Some(module)) => Some(module.read()).filter(|word| !word.starts_with("unreadable")),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether it was carried on since it was last asked.
+    pub fn was_carried_on(&mut self) -> bool {
+        let word = self.word();
+        let carried = word.is_some() && word != self.told;
+        if carried {
+            self.told = word;
+        }
+        carried
+    }
+
+    /// What it was told last, for a tag that no copy of this memory draws too.
+    pub fn told(&self) -> &str {
+        self.told.as_deref().unwrap_or("")
+    }
+
+    /// Who tells it, for whoever reads what the program says.
+    pub fn who(&self) -> &'static str {
+        match (&self.page, &self.module) {
+            (Some(_), _) => "the comeback page",
+            (None, Some(_)) => "the guest module",
+            (None, None) => "nobody",
+        }
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A memory told by a file with the page's layout.
+    pub(crate) fn told_by(file: &File) -> Memory {
+        Memory::of(Some(Page::map(file, 0).expect("the file has a page's layout")), None)
+    }
+
+    /// Writes a page that says the memory was carried on `sequence` times.
+    pub(crate) fn tell(file: &File, sequence: u8) {
+        let mut bytes = [0; LENGTH];
+        bytes[..120].copy_from_slice(&page());
+        bytes[16] = sequence;
+        file.write_all_at(&bytes, 0).unwrap();
+    }
+
+    #[test]
+    fn a_memory_is_told_once_each_time_it_is_carried_on() {
+        let path = std::env::temp_dir().join(format!("fools-page-{}", std::process::id()));
+        let file = File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        tell(&file, 3);
+        let mut memory = told_by(&file);
+        assert!(!memory.was_carried_on());
+        tell(&file, 4);
+        assert!(memory.was_carried_on());
+        assert!(!memory.was_carried_on());
+        assert!(memory.told().starts_with("4 "), "{}", memory.told());
+        assert!(!Memory::default().was_carried_on(), "where nothing tells, nothing is told");
+        std::fs::remove_file(path).unwrap();
+    }
 
     fn page() -> [u8; 120] {
         let mut bytes = [0; 120];

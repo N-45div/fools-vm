@@ -4,6 +4,7 @@
 
 use anyhow::{Context, Result};
 use fools_guest::{service, tools};
+use fools_proto::handoff::Plan;
 use std::path::Path;
 
 const USAGE: &str = "usage: fools-guest serve SOCKET
@@ -11,6 +12,7 @@ const USAGE: &str = "usage: fools-guest serve SOCKET
        fools-guest bench FILE COUNT
        fools-guest cut HOST:PORT SECONDS FILE MACHINE...
        fools-guest witness FILE JOURNAL OTHER STOP REST_US
+       fools-guest agent DIR JOURNAL ME TEAM TASKS HOPS PATIENCE REST_US
        fools-guest appends FILE COUNT sync|plain";
 
 fn main() -> Result<()> {
@@ -33,6 +35,11 @@ fn main() -> Result<()> {
         ["witness", file, journal, other, stop, rest] => {
             let rest = std::time::Duration::from_micros(rest.parse().context(USAGE)?);
             tools::witness(Path::new(file), Path::new(journal), Path::new(other), Path::new(stop), rest)
+        }
+        ["agent", dir, journal, me, team, tasks, hops, patience, rest] => {
+            let plan = Plan { team: team.parse().context(USAGE)?, tasks: tasks.parse().context(USAGE)?, hops: hops.parse().context(USAGE)? };
+            let rest = std::time::Duration::from_micros(rest.parse().context(USAGE)?);
+            tools::agent(Path::new(dir), Path::new(journal), me.parse().context(USAGE)?, plan, patience.parse().context(USAGE)?, rest)
         }
         ["appends", file, count, how @ ("sync" | "plain")] => {
             println!("{}", tools::appends(Path::new(file), count.parse().context(USAGE)?, how == "sync")?);
