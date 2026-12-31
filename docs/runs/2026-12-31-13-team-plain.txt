@@ -1,0 +1,41 @@
+
+== branching is switched off; the volume's log is /var/lib/fools-host/day7plain.log
+
+== a team of 3 has 1000 tasks: 1 rounds, 2 worlds of each cut
+
+== round 1: the agents are in mch_75eec201fa9ef0df865d mch_c39e4a77199f5092a03e mch_9328f831154dc3ebeeef
+in an agent's machine the comeback page tells whether this memory was carried on
+released intact=true told=mch_75eec201fa9ef0df865d,mch_c39e4a77199f5092a03e,mch_9328f831154dc3ebeeef after=1558ms
+PASS the hold was intact, and every agent's machine was told of the cut
+round 1 is done: 165 s
+
+== a copy of the volume's log, read again from its first byte
+the log has 5780709 bytes
+branch 1 "volume:eac8531382c6683ac7cd0fd424e42c6b": holds the volume's name, and nothing else
+sound: 2 branches, 48408 commits: the copy replays, the recount agrees with the store, and one question could have given all the records of each operation id in the volume
+PASS the recount finds the log sound
+
+== the teams copied together, held to the law
+54 faults told
+FAULT mch_3e87a758b16c7edacbd1 no-branch: it was started from a point, and the log has no branch for it: it is on the main branch
+FAULT mch_6a01281c159a68805805 no-branch: it was started from a point, and the log has no branch for it: it is on the main branch
+FAULT mch_a1c09eaa65b6801fe698 no-branch: it was started from a point, and the log has no branch for it: it is on the main branch
+FAULT mch_7af13db909b4cacca335 no-branch: it was started from a point, and the log has no branch for it: it is on the main branch
+FAULT mch_93f43a804d6b15c2d186 no-branch: it was started from a point, and the log has no branch for it: it is on the main branch
+FAULT mch_a16eaebe52e3b806b635 no-branch: it was started from a point, and the log has no branch for it: it is on the main branch
+FAULT mch_75eec201fa9ef0df865d unheard: its outbox has Line { task: 2, hop: 2, from: 1, to: 3, tag: 8959543772218195425 }, and it was never told so
+FAULT mch_75eec201fa9ef0df865d unheard: its outbox has Line { task: 2, hop: 2, from: 1, to: 3, tag: 10057758586364897101 }, and it was never told so
+world r1: 3 agents on branch 0: 1000 tasks, 48402 lines; at the end 0 done once, 0 never, 1000 more than once
+world r1-w1: 3 agents on branch 0: 1000 tasks, 48402 lines; at the end 0 done once, 0 never, 1000 more than once
+world r1-w2: 3 agents on branch 0: 1000 tasks, 48402 lines; at the end 0 done once, 0 never, 1000 more than once
+handoffs: NOT SOUND, 155751 faults: chain 136176, no-branch 6, nothing-tested 3, twice 3000, unheard 16566
+PASS with branching switched off the law is broken, as it must be
+PASS and in every world tasks were done more than once
+PASS no journal failed to read
+
+== the host service's log since the start
+
+== 13-team: ALL PASS
+
+== removing what was made
+left: 0 machines, 0 disks, 0 points, 0 networks

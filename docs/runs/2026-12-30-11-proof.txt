@@ -1,0 +1,81 @@
+
+== the proof run: 7 rounds, 8 copies of a point at once, 4 deep, shapes: all
+
+== round 1: the writers are mch_c9408a8aa911026e5fb0 and mch_ff5f2f6379785400e489
+the hold lasted about 555 ms
+PASS the fleet's hold was intact when it was released
+PASS both writers' daemons were told of the cut
+PASS the fleet's two worlds have two copies each
+round 1 is done: 24 copies so far, 26 journals, 67 s
+
+== round 2: the writers are mch_df4db90d137d2f94aade and mch_00a02703ab46afc069c7
+PASS a copy is hibernated and woken while it writes
+the hold lasted about 576 ms
+PASS the fleet's hold was intact when it was released
+PASS both writers' daemons were told of the cut
+PASS the fleet's two worlds have two copies each
+round 2 is done: 48 copies so far, 52 journals, 132 s
+
+== round 3: the writers are mch_e0110cc70632df003694 and mch_4354a1312e8e8198e419
+PASS the host service is killed while copies write, and started again
+the witnesses wrote again 2494 ms after the kill
+the hold lasted about 380 ms
+PASS the fleet's hold was intact when it was released
+PASS both writers' daemons were told of the cut
+PASS the fleet's two worlds have two copies each
+round 3 is done: 72 copies so far, 78 journals, 197 s
+
+== round 4: the writers are mch_a7aefbd36262767ffdab and mch_01d739e1b7b92940d5ed
+the hold lasted about 548 ms
+PASS the fleet's hold was intact when it was released
+PASS both writers' daemons were told of the cut
+PASS the fleet's two worlds have two copies each
+round 4 is done: 96 copies so far, 104 journals, 257 s
+
+== round 5: the writers are mch_952392a53b489181f922 and mch_2b49995c7b7d598169c7
+the hold lasted about 399 ms
+PASS the fleet's hold was intact when it was released
+PASS both writers' daemons were told of the cut
+PASS the fleet's two worlds have two copies each
+round 5 is done: 120 copies so far, 130 journals, 326 s
+
+== round 6: the writers are mch_aae0613220e13f63c6bd and mch_843e28f534f6e98d456f
+the hold lasted about 365 ms
+PASS the fleet's hold was intact when it was released
+PASS both writers' daemons were told of the cut
+PASS the fleet's two worlds have two copies each
+round 6 is done: 144 copies so far, 156 journals, 381 s
+
+== round 7: the writers are mch_b6d53d99ce82c73739f0 and mch_eaebe6838a8c37a63ffc
+the hold lasted about 233 ms
+PASS the fleet's hold was intact when it was released
+PASS both writers' daemons were told of the cut
+PASS the fleet's two worlds have two copies each
+round 7 is done: 168 copies so far, 182 journals, 435 s
+
+== what was made
+captures while a witness wrote: 56 times: least 97 ms, median 255 ms, most 623 ms
+starts of a copy from a point:  168 times: least 294 ms, median 779 ms, most 2368 ms
+PASS every copy that was asked for started, and every witness ended
+
+== a copy of the volume's log, read again from its first byte
+the log has 16881046 bytes
+branch 183 "mch_1714012c75aff3e39f67" from branch 176 at version 85938: tip 86093, 155 of its own, 2 sessions; 1 of its own in sessions from before the cut, 1 of them also on its parent's side
+sound: 184 branches, 144210 commits: the copy replays, the recount agrees with the store, and one question could have given all the records of each operation id in the volume
+the recount took 3062 ms
+PASS the recount finds the log sound
+
+== the journals of all witnesses, held to the log
+0 faults told
+182 machines, 168 of them started from a point (147 captured with an append under way): 144041 appends that returned and 0 that failed, 35081 reads (12417 that had to give one size exactly), 553106 lines read back
+history: every append that returned is there once, and every read gave what the log has between the reader's own appends
+it took 4066 ms
+PASS the history finds no fault
+
+== the host service's log since the start
+fools-host serves /var/lib/fools-host/proof.log: 36512 commits, 0 bytes of a torn end cut off
+
+== 11-proof: ALL PASS
+
+== removing what was made
+left: 0 machines, 0 disks, 0 points, 0 networks

@@ -1,0 +1,12 @@
+The proof run of the same day (2026-12-31-11-proof.txt), counted from the volume's log alone.
+`fools-host check` was run on the first 11118131 bytes of the log, all there was before that run,
+and on the first 26775186, all there was after it. For each fork it says how many of the branch's
+own records are "in sessions from before the cut", that is sent again by the copy under a number
+its parent had given out, and how many of those are on the parent's side too. Added up over the
+branches that only the second has:
+
+branches of the proof run: 182, of them 140 of single copies, all in the run's manifest, 14 of
+fleets, and 28 marks of a fleet's members
+sent again by a copy and done on the copy's branch: 112
+of those, done on the parent's side too: 112
+the recount finds both logs sound: 46 branches with 92743 commits, 228 with 226624

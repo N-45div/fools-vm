@@ -1,0 +1,25 @@
+
+== append: 2000 lines of 28 bytes, one after the other
+the volume:                  n=2000 min=505.3us p50=1287.4us p90=3172.9us p99=8680.3us max=17153.9us
+own disk, with fdatasync:    n=2000 min=239.5us p50=630.2us p90=2714.4us p99=11207.4us max=30230.0us fsync
+own disk, not made safe:     n=2000 min=0.7us p50=0.8us p90=0.8us p99=3.2us max=1081.3us
+
+== start: 5 copies from a point, one after the other
+of a machine with the volume:     5 times: least 271 ms, median 427 ms, most 552 ms
+of a machine without the service: 5 times: least 126 ms, median 137 ms, most 265 ms
+(each time is the disk's copy and the start together, until virtax says the machine runs)
+
+== memory and bytes
+the log: 17143364 bytes for 146412 commits, 117 bytes a commit
+the host service holds 703 MB: 5041 bytes a commit
+
+== open: a log cut to a length, and opened
+110 MB, 14 lines of tree: opened and shown in 1927 ms
+221 MB, 39 lines of tree: opened and shown in 6623 ms
+332 MB, 69 lines of tree: opened and shown in 10405 ms
+443 MB, 489 lines of tree: opened and shown in 24131 ms
+
+== 12-cost: done
+
+== removing what was made
+left: 0 machines, 0 disks, 0 points, 0 networks

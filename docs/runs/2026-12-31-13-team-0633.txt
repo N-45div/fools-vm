@@ -1,0 +1,80 @@
+
+== a team of 3 has 1000 tasks: 4 rounds, 2 worlds of each cut
+
+== round 1: the agents are in mch_0402828623c2139d0235 mch_624896aebfcd4bf36405 mch_28e63b8458ef9069a1be
+released intact=true told=mch_0402828623c2139d0235,mch_624896aebfcd4bf36405,mch_28e63b8458ef9069a1be after=664ms
+PASS the hold was intact, and every agent's machine was told of the cut
+round 1 is done: 57 s
+
+== round 2: the agents are in mch_749e03ce07c42ea946ac mch_544f972e2322f2faddfc mch_2e2332700a77a61a3ede
+released intact=true told=mch_749e03ce07c42ea946ac,mch_544f972e2322f2faddfc,mch_2e2332700a77a61a3ede after=796ms
+PASS the hold was intact, and every agent's machine was told of the cut
+PASS the host service is killed while the worlds work, and started again
+the volume answers again 2046 ms after the kill
+round 2 is done: 126 s
+
+== round 3: the agents are in mch_a304c7542d9b5f51aec9 mch_535d02eaa7d19fe9d382 mch_a65bec907227a5db9dc2
+released intact=true told=mch_a304c7542d9b5f51aec9,mch_535d02eaa7d19fe9d382,mch_a65bec907227a5db9dc2 after=974ms
+PASS the hold was intact, and every agent's machine was told of the cut
+round 3 is done: 209 s
+
+== round 4: the agents are in mch_14cbfdd92b03c5bc4a28 mch_6947ef58c24d9c9fc285 mch_1bc00448b44a10c2b425
+released intact=true told=mch_14cbfdd92b03c5bc4a28,mch_6947ef58c24d9c9fc285,mch_1bc00448b44a10c2b425 after=1083ms
+PASS the hold was intact, and every agent's machine was told of the cut
+round 4 is done: 295 s
+
+== a copy of the volume's log, read again from its first byte
+the log has 11196992 bytes
+branch 45 "mch_3ce30e2a12072c6b9546" from branch 0 at version 33571: tip 33804, 233 of its own, 1 sessions; 0 of its own in sessions from before the cut, 0 of them also on its parent's side
+sound: 46 branches, 92692 commits: the copy replays, the recount agrees with the store, and one question could have given all the records of each operation id in the volume
+PASS the recount finds the log sound
+
+== the teams copied together, held to the law
+0 faults told
+world r1: 3 agents on branch 0: 1000 tasks, 9507 lines; at the end 1000 done once, 0 never, 0 more than once
+world r1-w1: 3 agents on branch 2 cut at 1243: 1000 tasks, 9507 lines; as it was copied 15 done, 979 in a memory, 3 on the volume, 3 in a call, 0 nowhere, 0 in two places; at the end 1000 done once, 0 never, 0 more than once
+world r1-w2: 3 agents on branch 6 cut at 1243: 1000 tasks, 9507 lines; as it was copied 15 done, 979 in a memory, 3 on the volume, 3 in a call, 0 nowhere, 0 in two places; at the end 1000 done once, 0 never, 0 more than once
+world r2: 3 agents on branch 0: 1000 tasks, 9507 lines; at the end 1000 done once, 0 never, 0 more than once
+world r2-w1: 3 agents on branch 13 cut at 11972: 1000 tasks, 9507 lines; as it was copied 93 done, 904 in a memory, 0 on the volume, 3 in a call, 0 nowhere, 0 in two places; at the end 1000 done once, 0 never, 0 more than once
+world r2-w2: 3 agents on branch 17 cut at 11972: 1000 tasks, 9507 lines; as it was copied 93 done, 904 in a memory, 0 on the volume, 3 in a call, 0 nowhere, 0 in two places; at the end 1000 done once, 0 never, 0 more than once
+world r3: 3 agents on branch 0: 1000 tasks, 9507 lines; at the end 1000 done once, 0 never, 0 more than once
+world r3-w1: 3 agents on branch 24 cut at 22771: 1000 tasks, 9507 lines; as it was copied 180 done, 814 in a memory, 3 on the volume, 3 in a call, 0 nowhere, 0 in two places; at the end 1000 done once, 0 never, 0 more than once
+world r3-w2: 3 agents on branch 28 cut at 22771: 1000 tasks, 9507 lines; as it was copied 180 done, 814 in a memory, 3 on the volume, 3 in a call, 0 nowhere, 0 in two places; at the end 1000 done once, 0 never, 0 more than once
+world r4: 3 agents on branch 0: 1000 tasks, 9507 lines; at the end 1000 done once, 0 never, 0 more than once
+world r4-w1: 3 agents on branch 35 cut at 33505: 1000 tasks, 9507 lines; as it was copied 287 done, 704 in a memory, 6 on the volume, 3 in a call, 0 nowhere, 0 in two places; at the end 1000 done once, 0 never, 0 more than once
+world r4-w2: 3 agents on branch 39 cut at 33505: 1000 tasks, 9507 lines; as it was copied 287 done, 704 in a memory, 6 on the volume, 3 in a call, 0 nowhere, 0 in two places; at the end 1000 done once, 0 never, 0 more than once
+handoffs: in every world each task was in one place as it was copied, and was done once
+PASS every task was in one place as its team was copied, and was done once
+PASS there are 12 teams, and each did all its tasks
+
+== the teams copied one by one, held to the same law
+48 faults told
+FAULT mch_b21fa35d4fb95ebc51ca placement: it is of a fleet, and the log has it alone on branch 11
+FAULT mch_576c2d15f7e771afd7b9 placement: it is of a fleet, and the log has it alone on branch 10
+FAULT mch_da8fe37460da5712f956 placement: it is of a fleet, and the log has it alone on branch 12
+FAULT mch_9f409f5e9d1d62d14cb2 placement: it is of a fleet, and the log has it alone on branch 21
+FAULT mch_130d65035c89bb8f7e36 placement: it is of a fleet, and the log has it alone on branch 22
+FAULT mch_4994bb3f704b2bbb38ba placement: it is of a fleet, and the log has it alone on branch 23
+FAULT mch_feb6bc0a9e7682beeb72 placement: it is of a fleet, and the log has it alone on branch 34
+FAULT mch_d633ae65ec2626ecfd69 placement: it is of a fleet, and the log has it alone on branch 33
+world r1: 3 agents on branch 0: 1000 tasks, 9507 lines; at the end 1000 done once, 0 never, 0 more than once
+world r1-apart: 3 agents on branch 11 cut at 1260, branch 10 cut at 1290, branch 12 cut at 1324: 1000 tasks, 2266 lines; as it was copied 17 done, 939 in a memory, 7 on the volume, 0 in a call, 22 nowhere, 15 in two places; at the end 79 done once, 921 never, 0 more than once
+world r2: 3 agents on branch 0: 1000 tasks, 9507 lines; at the end 1000 done once, 0 never, 0 more than once
+world r2-apart: 3 agents on branch 21 cut at 11990, branch 22 cut at 12026, branch 23 cut at 12061: 1000 tasks, 3409 lines; as it was copied 100 done, 848 in a memory, 5 on the volume, 1 in a call, 25 nowhere, 21 in two places; at the end 156 done once, 844 never, 0 more than once
+world r3: 3 agents on branch 0: 1000 tasks, 9507 lines; at the end 1000 done once, 0 never, 0 more than once
+world r3-apart: 3 agents on branch 34 cut at 22797, branch 33 cut at 22827, branch 32 cut at 22853: 1000 tasks, 4607 lines; as it was copied 184 done, 777 in a memory, 6 on the volume, 1 in a call, 20 nowhere, 12 in two places; at the end 252 done once, 748 never, 0 more than once
+world r4: 3 agents on branch 0: 1000 tasks, 9507 lines; at the end 1000 done once, 0 never, 0 more than once
+world r4-apart: 3 agents on branch 44 cut at 33532, branch 45 cut at 33571, branch 43 cut at 33603: 1000 tasks, 5731 lines; as it was copied 292 done, 657 in a memory, 8 on the volume, 2 in a call, 26 nowhere, 15 in two places; at the end 348 done once, 652 never, 0 more than once
+handoffs: NOT SOUND, 3333 faults: cut-lost 93, cut-twice 63, lost 3165, placement 12
+PASS copied one by one the law is broken, as it must be
+PASS the teams they were copied from kept it
+PASS and each such copy of a team lost tasks
+PASS no journal failed to read
+
+== the host service's log since the start
+fools-host serves /var/lib/fools-host/team1.log: 31494 commits, 0 bytes of a torn end cut off
+
+== 13-team: ALL PASS
+
+== removing what was made
+left: 0 machines, 0 disks, 0 points, 0 networks

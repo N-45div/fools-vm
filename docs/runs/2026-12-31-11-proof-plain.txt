@@ -1,0 +1,46 @@
+
+== branching is switched off; the volume's log is /var/lib/fools-host/day7plain.log
+
+== the proof run: 1 rounds, 8 copies of a point at once, 1 deep, shapes: plain
+
+== round 1: the writers are mch_35510a2c9b49b7245bec and mch_56fe48031cb6216d666b
+round 1 is done: 12 copies so far, 14 journals, 74 s
+
+== what was made
+captures while a witness wrote: 2 times: least 332 ms, median 332 ms, most 930 ms
+starts of a copy from a point:  12 times: least 820 ms, median 1275 ms, most 1945 ms
+PASS every copy that was asked for started, and every witness ended
+
+== a copy of the volume's log, read again from its first byte
+the log has 7442510 bytes
+branch 1 "volume:eac8531382c6683ac7cd0fd424e42c6b": holds the volume's name, and nothing else
+sound: 2 branches, 62417 commits: the copy replays, the recount agrees with the store, and one question could have given all the records of each operation id in the volume
+the recount took 984 ms
+PASS the recount finds the log sound
+
+== the journals of all witnesses, held to the log
+216 faults told
+FAULT mch_0d487247b984ece7519f no-branch: it was started from a point, and the log has no branch for it: it is on the main branch
+FAULT mch_0d487247b984ece7519f foreign: line 600 of fools-x1955413/r1/lines-1 has the tag 91c03d5fdd8bd387, and its witness wrote it with e11d348e26a60749
+FAULT mch_0d487247b984ece7519f foreign: line 600 of fools-x1955413/r1/lines-1 has the tag 91c03d5fdd8bd387, which this machine never drew
+FAULT mch_0d487247b984ece7519f foreign: line 601 of fools-x1955413/r1/lines-1 has the tag 91c03d5fdd8bd387, and its witness wrote it with e11d348e26a60749
+FAULT mch_0d487247b984ece7519f number: line 672 of fools-x1955413/r1/lines-1 is numbered 600, after 671
+FAULT mch_0d487247b984ece7519f number: line 675 of fools-x1955413/r1/lines-1 is numbered 601, after 673
+FAULT mch_0d487247b984ece7519f number: line 677 of fools-x1955413/r1/lines-1 is numbered 602, after 674
+FAULT mch_0d487247b984ece7519f unacked: line 1467 of fools-x1955413/r1/lines-1 is in no entry of its journal
+FAULT mch_0d487247b984ece7519f unacked: line 1468 of fools-x1955413/r1/lines-1 is in no entry of its journal
+FAULT mch_0d487247b984ece7519f unacked: line 1469 of fools-x1955413/r1/lines-1 is in no entry of its journal
+FAULT mch_0d487247b984ece7519f end: it stopped at 1466 and read 238812 bytes of fools-x1955413/r1/lines-1; the log has 332416 there, or others
+FAULT mch_0d487247b984ece7519f read-moved: its first read of fools-x1955413/r1/lines-2 ended at 7952 and a later one at 8064: it is a copy and of no fleet
+14 machines, 12 of them started from a point (0 captured with an append under way): 14005 appends that returned and 0 that failed, 3400 reads (1945 that had to give one size exactly), 117513 lines read back
+history: NOT SOUND, 138518 faults: end 12, foreign 36585, no-branch 12, number 78749, read-ahead 2163, read-moved 2166, unacked 18831
+it took 1136 ms
+PASS the history is NOT sound, as it must be with branching switched off
+PASS and it tells of lines of two machines in one file, not of a journal that does not read
+
+== the host service's log since the start
+
+== 11-proof: ALL PASS
+
+== removing what was made
+left: 0 machines, 0 disks, 0 points, 0 networks
