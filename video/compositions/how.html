@@ -1,0 +1,96 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #1D3A34; color: #F3E2A0; overflow: hidden; }
+    #root .say { position: absolute; left: 110px; top: 84px; width: 1700px; font-family: "Archivo Black"; font-size: 60px; line-height: 1.08; letter-spacing: -0.015em; }
+    #how-art { position: absolute; inset: 0; width: 1920px; height: 1080px; }
+    #how-art text { font-family: "IBM Plex Mono"; font-weight: 600; font-size: 30px; fill: #18232C; }
+    #how-art .big { font-family: "Archivo Black"; font-weight: 400; font-size: 34px; }
+    #how-art .on-desk { fill: #F3E2A0; }
+    #how-art .paper { fill: #F3E2A0; }
+    #how-art .shade { fill: rgba(6, 18, 15, 0.35); }
+  </style>
+  <div id="root" data-composition-id="how" data-width="1920" data-height="1080">
+    <svg id="how-art" viewBox="0 0 1920 1080">
+      <g id="how-log">
+        <rect class="shade" x="118" y="728" width="1700" height="76" />
+        <rect class="paper" x="110" y="720" width="1700" height="76" />
+        <g id="how-ticks" stroke="#A9BFC4" stroke-width="2"></g>
+        <text x="130" y="770" class="big">the volume's log</text>
+        <circle id="how-newest" cx="1060" cy="758" r="13" fill="#18232C" />
+        <text id="how-newest-n" class="on-desk" x="1060" y="702" text-anchor="middle"></text>
+      </g>
+      <g id="how-branch">
+        <path id="how-branch-line" d="M1060 800 C1060 880 1090 900 1160 900 L1799 900" fill="none" stroke="#F3E2A0" stroke-width="22" stroke-linecap="round" />
+        <text id="how-branch-text" class="on-desk" x="1150" y="958">the copy's own branch, cut at <tspan class="how-version">12,289</tspan></text>
+      </g>
+      <g id="how-c3"><rect class="shade" x="1418" y="298" width="390" height="270" /><rect class="paper" x="1410" y="290" width="390" height="270" /><text x="1434" y="340" class="big">agent 3</text><text x="1434" y="444">seen <tspan class="how-version">12,289</tspan></text></g>
+      <g id="how-c2"><rect class="shade" x="868" y="298" width="390" height="270" /><rect class="paper" x="860" y="290" width="390" height="270" /><text id="how-c2-name" x="884" y="340" class="big">its copy</text><text id="how-c2-page" x="884" y="396">copied: 0 times</text><text x="884" y="444">seen <tspan class="how-version">12,289</tspan></text></g>
+      <g id="how-c1"><rect class="shade" x="318" y="298" width="390" height="270" /><rect class="paper" x="310" y="290" width="390" height="270" /><text id="how-c1-name" x="334" y="340" class="big">a machine</text><text id="how-c1-page" x="334" y="396">copied: 0 times</text><text id="how-seen" x="334" y="444">seen</text></g>
+      <path id="how-ask" d="M505 560 C505 640 1060 600 1060 700" fill="none" stroke="#F3E2A0" stroke-width="5" stroke-dasharray="2 14" stroke-linecap="round" />
+      <path id="how-hello" d="M1055 560 C1055 600 1055 620 1055 660" fill="none" stroke="#F3E2A0" stroke-width="5" stroke-dasharray="2 14" stroke-linecap="round" />
+      <text id="how-hello-text" class="on-desk" x="1090" y="640">"I had seen <tspan class="how-version">12,289</tspan>"</text>
+      <rect id="how-hold" x="1078" y="708" width="740" height="100" fill="#C8281E" />
+      <text id="how-hold-text" x="1110" y="770" class="big" style="fill:#F3E2A0">held still</text>
+    </svg>
+    <div id="how-1" class="clip say" data-start="0.1" data-duration="4.7" data-track-index="1"><div>Every answer carries a version. A machine keeps the newest one in its memory.</div></div>
+    <div id="how-2" class="clip say" data-start="4.9" data-duration="4.4" data-track-index="1"><div>virtax tells a copied memory that it is a copy, before it runs again.</div></div>
+    <div id="how-3" class="clip say" data-start="9.4" data-duration="4.7" data-track-index="1"><div>So the copy can say what it had seen, and gets a branch cut exactly there.</div></div>
+    <div id="how-4" class="clip say" data-start="14.2" data-duration="5.2" data-track-index="1"><div>For a team, the branch is held still until every memory is captured. One version for all of them.</div></div>
+  </div>
+  <script>
+    (() => {
+      // The version of the recorded cut, and the three answers up to it.
+      const version = window.RUN.version, told = (back) => window.Sheet.number(version - back);
+      for (const place of document.querySelectorAll(".how-version")) place.textContent = told(0);
+      const ticks = document.getElementById("how-ticks");
+      for (let x = 560; x < 1800; x += 25) {
+        const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+        line.setAttribute("x1", x); line.setAttribute("x2", x); line.setAttribute("y1", 730); line.setAttribute("y2", 786);
+        ticks.append(line);
+      }
+      const tl = gsap.timeline({ paused: true });
+      tl.to({ x: 0 }, { x: 1, duration: 19.5, ease: "none" }, 0);
+      const say = (id, from, to) => {
+        tl.fromTo(`${id} > div`, { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power4.out" }, from + 0.05);
+        tl.to(`${id} > div`, { opacity: 0, filter: "blur(6px)", duration: 0.16, ease: "power2.in" }, to - 0.18);
+      };
+      say("#how-1", 0.1, 4.8); say("#how-2", 4.9, 9.3); say("#how-3", 9.4, 14.1); say("#how-4", 14.2, 19.4);
+      const show = (what, when, seconds = 0.3) => tl.fromTo(what, { opacity: 0 }, { opacity: 1, duration: seconds, ease: "power2.out" }, when);
+      const at = (id, value, when) => tl.set(id, { textContent: value }, when);
+
+      tl.fromTo("#how-log", { y: 420 }, { y: 0, duration: 0.8, ease: "expo.out" }, 0);
+      tl.fromTo("#how-c1", { y: -700 }, { y: 0, duration: 0.8, ease: "expo.out" }, 0.15);
+      // Three answers, each with the next version.
+      [[told(2), 1.2, 1010], [told(1), 2.2, 1035], [told(0), 3.2, 1060]].forEach(([seen, when, x]) => {
+        at("#how-newest-n", seen, when);
+        tl.fromTo("#how-newest", { attr: { cx: x - 25, r: 13 } }, { attr: { cx: x, r: 13 }, duration: 0.25, ease: "power3.out" }, when);
+        tl.fromTo("#how-newest-n", { attr: { x: x - 25 } }, { attr: { x }, duration: 0.25, ease: "power3.out" }, when);
+        tl.fromTo("#how-ask", { opacity: 1 }, { opacity: 0, duration: 0.55, ease: "power2.in" }, when + 0.05);
+        at("#how-seen", `seen ${seen}`, when + 0.4);
+      });
+      tl.set("#how-ask", { opacity: 0 }, 0);
+      tl.set(["#how-c2", "#how-c3", "#how-hello", "#how-hello-text", "#how-branch-text", "#how-hold", "#how-hold-text"], { opacity: 0 }, 0);
+
+      // The copy slides out from under the machine; its page is changed before it runs.
+      tl.set("#how-c2", { opacity: 1 }, 5.3);
+      tl.fromTo("#how-c2", { x: -550 }, { x: 0, duration: 0.9, ease: "power3.inOut" }, 5.3);
+      at("#how-c2-page", "copied: 1 time", 6.9);
+      tl.fromTo("#how-c2-page", { fill: "#C8281E" }, { fill: "#18232C", duration: 1.6, ease: "none" }, 6.9);
+
+      show("#how-hello", 9.8); show("#how-hello-text", 9.9);
+      tl.fromTo("#how-branch-line", { strokeDasharray: 900, strokeDashoffset: 900 }, { strokeDashoffset: 0, duration: 1.2, ease: "power2.inOut" }, 11);
+      show("#how-branch-text", 12);
+
+      // The team: three memories, one version.
+      tl.to(["#how-hello", "#how-hello-text", "#how-branch"], { opacity: 0, duration: 0.25 }, 14.1);
+      at("#how-c1-name", "agent 1", 14.3); at("#how-c2-name", "agent 2", 14.3);
+      at("#how-c1-page", "", 14.3); at("#how-c2-page", "", 14.3);
+      tl.set("#how-c3", { opacity: 1 }, 14.4);
+      tl.fromTo("#how-c3", { x: 600 }, { x: 0, duration: 0.7, ease: "expo.out" }, 14.4);
+      tl.set(["#how-hold", "#how-hold-text"], { opacity: 1 }, 15.2);
+      tl.fromTo("#how-hold", { scaleX: 0, transformOrigin: "0% 50%" }, { scaleX: 1, duration: 0.45, ease: "power3.out" }, 15.2);
+      ["#how-c1", "#how-c2", "#how-c3"].forEach((card, n) => tl.fromTo(card, { y: 0 }, { y: -26, duration: 0.16, ease: "power2.out", yoyo: true, repeat: 1 }, 16.1 + n * 0.45));
+      window.__timelines["how"] = tl;
+    })();
+  </script>
+</template>

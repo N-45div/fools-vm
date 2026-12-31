@@ -1,0 +1,198 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #1D3A34; color: #F3E2A0; overflow: hidden; }
+    #sheets-canvas { position: absolute; inset: 0; width: 1920px; height: 1080px; }
+    #root .say { position: absolute; font-family: "Archivo Black"; letter-spacing: -0.015em; line-height: 1.06; }
+    #root .machine { position: absolute; font-family: "IBM Plex Mono"; font-weight: 600; font-size: 30px; line-height: 1.45; white-space: pre; }
+    #root .side { left: 110px; width: 930px; }
+    #root .top { left: 110px; top: 84px; width: 1700px; font-size: 68px; }
+    #root .fact { left: 110px; width: 540px; font-size: 44px; line-height: 1.12; }
+    #root .fact b { font-weight: 400; font-size: 116px; line-height: 1; display: block; letter-spacing: -0.03em; }
+    #root .red { color: #FF8A7E; }
+    #root .blue { color: #9DB8FF; }
+  </style>
+  <div id="root" data-composition-id="sheets" data-width="1920" data-height="1080">
+    <canvas id="sheets-canvas" width="1920" height="1080"></canvas>
+
+    <div id="s-hook" class="clip say side" style="top:250px;font-size:92px" data-start="0" data-duration="6.4" data-track-index="1"><div>Three agents.<br />One shared folder.<br />1,000 tasks.</div></div>
+    <div id="s-place" class="clip say side" style="top:250px;font-size:66px" data-start="6.5" data-duration="7.1" data-track-index="1"><div>Each task is in one agent's memory, or on the volume, or done.<br /><br />No file says who has it.</div></div>
+    <div id="s-real" class="clip machine" style="left:110px;top:800px" data-start="0" data-duration="13.6" data-track-index="2"><div>Every move is a line of a recorded log.
+Three virtax machines. Scripted agents, no model calls.</div></div>
+
+    <div id="s-fork" class="clip say side" style="top:250px;font-size:92px" data-start="13.8" data-duration="3.4" data-track-index="1"><div>Fork the<br />whole team,<br />mid-work.</div></div>
+    <div id="s-cut" class="clip machine" style="left:110px;top:640px" data-start="13.9" data-duration="3.3" data-track-index="2"><div id="s-cut-text"></div></div>
+
+    <div id="s-go" class="clip say top" style="font-size:60px" data-start="18.5" data-duration="9" data-track-index="1"><div>Three teams go on from that one version.</div></div>
+    <div id="s-once" class="clip say top" data-start="27.7" data-duration="8.8" data-track-index="1"><div>Every task done once. In every world.</div></div>
+
+    <div id="s-apart" class="clip say top" data-start="37.1" data-duration="19.9" data-track-index="1"><div>The control: the same fork, one machine after the other.</div></div>
+    <div id="s-apart-why" class="clip say fact" style="top:330px" data-start="38" data-duration="8" data-track-index="2"><div>The team works on between the captures. So the three memories are of three different moments.</div></div>
+    <div id="s-lost" class="clip say fact red" style="top:310px" data-start="46.4" data-duration="5" data-track-index="2"><div><b id="s-lost-n"></b>tasks are in no memory and on no volume</div></div>
+    <div id="s-two" class="clip say fact blue" style="top:620px" data-start="48.3" data-duration="3.1" data-track-index="3"><div><b id="s-two-n"></b>are in two places at once</div></div>
+    <div id="s-never" class="clip say fact red" style="top:310px" data-start="51.8" data-duration="5.2" data-track-index="2"><div><b id="s-never-n"></b>are never done: each copy is alone on a branch of its own</div></div>
+
+    <div id="s-plain" class="clip say top" data-start="57.7" data-duration="8.3" data-track-index="1"><div>The other control: a share that does not branch.</div></div>
+    <div id="s-plain-n" class="clip say side blue" style="top:330px;font-size:54px" data-start="58.8" data-duration="7.2" data-track-index="2"><div><b id="s-more-n" style="font-weight:400;font-size:190px;line-height:1;display:block;margin-bottom:26px;letter-spacing:-0.03em"></b>of 1,000 tasks are done more than once, <span id="s-times-n"></span> times in all: the copies write into the files of the team they were copied from</div></div>
+  </div>
+  <script>
+    (() => {
+      const S = window.Sheet, run = window.RUN, tasks = run.tasks;
+      const c = document.getElementById("sheets-canvas").getContext("2d");
+      const { clamp, lerp, number } = S;
+      const smooth = (u) => { u = clamp(u); return u * u * (3 - 2 * u); };
+      const swing = (u) => { u = clamp(u); return u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2; };
+      const part = (t, from, to) => clamp((t - from) / (to - from));
+      const text = (id, value) => { document.getElementById(id).textContent = value; };
+
+      const worlds = run.worlds.map((world) => ({ ...world, by: S.byTask(world.lines, tasks), count: world.lines.length / 5 }));
+      const indexOf = (lines, version) => { let n = 0; while (n * 5 < lines.length && lines[n * 5] <= version) n++; return n; };
+      const cut = indexOf(run.worlds[0].lines, run.version);
+      const cuts = run.apart.versions.map((version) => indexOf(run.worlds[0].lines, version));
+      const last = Math.max(...cuts), begun = Math.min(...cuts);
+
+      text("s-cut-text", run.hold);
+      text("s-lost-n", number(run.apart.cut.lost));
+      text("s-two-n", number(run.apart.cut.twice));
+      text("s-never-n", number(run.apart.end.never));
+      text("s-more-n", number(run.plain.end.more));
+      text("s-times-n", number(run.plain.done.length / 2));
+
+      // The copies made one by one: where each task is, by agent, and what each copy then does alone.
+      const holders = run.apart.places.map((all) => (all ? all.split(" ") : []));
+      const later = [];
+      for (let at = 0; at < run.apart.lines.length; at += 5) {
+        const [version, task, , from, to] = run.apart.lines.slice(at, at + 5);
+        if (version > run.apart.versions[from - 1]) later.push([task, from, to]);
+      }
+      const moves = Array.from({ length: tasks + 1 }, () => []);
+      later.forEach(([task, from, to], index) => moves[task].push([index, from, to]));
+
+      const slots = [110, 700, 1290], WIDE = 520, TOP = 262;
+      const names = ["the first team", "world 1", "world 2"];
+      const at = (x, y, w) => ({ x, y, w });
+
+      const copies = (t) => {
+        // One sheet, then three.
+        const spread = swing(part(t, 17.1, 18.3)), leave = swing(part(t, 36.5, 37.2));
+        const single = at(1130, 92, 640);
+        const still = t < 13.5 ? 0 : t < 19.8 ? smooth(part(t, 13.5, 14)) : 1 - smooth(part(t, 19.8, 20.3));
+        const early = cut * (0.12 + 0.88 * (part(t, 0, 13.5) * 1.12 - 0.12 * part(t, 0, 13.5) ** 2) / 1);
+        const u = part(t, 19.9, 33.5), late = u < 0.5 ? 2 * u * u : 1 - 2 * (1 - u) * (1 - u);
+        for (const n of [2, 1, 0]) {
+          if (n > 0 && spread === 0) continue;
+          const world = worlds[n], home = at(slots[n], TOP, WIDE), from = n === 0 ? single : at(lerp(single.x, slots[0], spread), 0, 0);
+          const x = n === 0 ? lerp(single.x, home.x, spread) : lerp(from.x, home.x, swing(part(t, 17.7, 18.7 + n * 0.25)));
+          const y = lerp(single.y, home.y, spread) + leave * 1000, w = lerp(single.w, home.w, spread);
+          const p = t < 19.9 ? Math.min(cut, early) : lerp(cut, world.count + 200, late);
+          S.sheet(c, { x, y, w }, () =>
+            S.team(c, { name: spread > 0 ? names[n] : "the team", lines: world.by, tasks, p, flight: t < 19.9 ? 70 : 200, still, places: run.places }),
+          );
+        }
+      };
+
+      const oneByOne = (t) => {
+        const rise = 1 - swing(part(t, 37.1, 37.9)) + swing(part(t, 57, 57.7)), y = TOP + rise * 1000;
+        const p = lerp(begun - 26, last + 4, part(t, 38, 45.6));
+        const when = cuts.map((index) => 38 + ((index - (begun - 26)) / (last + 4 - (begun - 26))) * 7.6);
+        S.sheet(c, { x: slots[1], y, w: WIDE }, () => {
+          S.team(c, { name: names[0], lines: worlds[0].by, tasks, p, flight: 7 });
+          when.forEach((moment, n) => {
+            const flash = t > moment ? 1 - part(t, moment, moment + 0.9) : 0;
+            if (!flash) return;
+            c.strokeStyle = S.RED; c.lineWidth = 9 * flash;
+            c.beginPath(); c.arc(...S.AGENTS[n], S.R + 8, 0, 7); c.stroke();
+          });
+        });
+        S.sheet(c, { x: slots[2], y, w: WIDE }, () => {
+          S.paper(c, "the copies");
+          const alone = part(t, 51.6, 55.2), step = alone * (later.length + 1), told = part(t, 46.2, 46.8), final = part(t, 55, 56);
+          const dots = [], links = [];
+          let done = 0;
+          for (let task = 1; task <= tasks; task++) {
+            const own = moves[task].filter(([index]) => index < step);
+            const spots = [];
+            let ended = 0;
+            for (const code of holders[task - 1]) {
+              const agent = Number(code[1]);
+              const come = clamp((t - when[agent - 1]) / 0.5);
+              if (come <= 0 && code[0] !== "d") continue;
+              if (code[0] === "d" && t < when[agent - 1]) continue;
+              // Alone, the copy hands a task on into a file that nobody reads, or does it.
+              const moved = own.find(([, from]) => from === agent);
+              const here = moved ? (moved[2] === 0 ? "d" + agent : "v" + agent) : code;
+              ended += here[0] === "d";
+              spots.push([S.place(task, here), here[0] === "d" ? 6 : 3.5]);
+            }
+            done += ended > 0;
+            const twice = holders[task - 1].length > 1 && told > 0;
+            for (const [spot, r] of spots) dots.push([spot, twice ? lerp(r, 6.5, told) : r, twice ? S.BLUE : S.INK]);
+            if (twice && alone === 0 && spots.length === 2) links.push([spots[0][0], spots[1][0]]);
+            if (holders[task - 1].length === 0 && told > 0) dots.push([S.inGrid(task), 6 * told, null]);
+            else if (final > 0 && ended === 0) dots.push([S.inGrid(task), 6 * final, null]);
+          }
+          const labels = when.map((moment, n) => (t > moment ? `at ${number(run.apart.versions[n])}` : "not yet"));
+          S.furniture(c);
+          c.strokeStyle = S.BLUE; c.lineWidth = 1.6 * told;
+          for (const [a, b] of links) { c.beginPath(); c.moveTo(...a); c.lineTo(...b); c.stroke(); }
+          for (const [spot, r, colour] of dots) colour ? S.dot(c, spot, r, colour) : S.hole(c, spot, r);
+          S.words(c, labels, `${number(done)} of ${number(tasks)}`);
+        });
+      };
+
+      const shared = run.plain;
+      const doneAt = Array.from({ length: tasks + 1 }, () => []);
+      for (let at = 0; at < shared.done.length; at += 2) doneAt[shared.done[at + 1]].push(shared.done[at]);
+      const plain = (t) => {
+        const y = 200 + (1 - swing(part(t, 57.4, 58.2)) + swing(part(t, 66, 66.5))) * 1000, step = part(t, 58.4, 63.4) * (shared.lines + 1);
+        S.sheet(c, { x: 1180, y, w: 590 }, () => {
+          S.paper(c, `${shared.teams} teams, one folder`);
+          let done = 0;
+          const marks = [];
+          for (let task = 1; task <= tasks; task++) {
+            const times = doneAt[task].filter((index) => index < step).length;
+            done += times;
+            const [x, y] = S.inGrid(task);
+            if (times === 1) marks.push([[x, y], 6, S.INK]);
+            // Printed again, off register.
+            for (let n = 0; n < Math.min(times, 4) && times > 1; n++) marks.push([[x - 3 + n * 3, y - 2.4 + n * 2.4], 5.4, n % 2 ? S.INK : S.BLUE]);
+          }
+          S.furniture(c);
+          for (const [spot, r, colour] of marks) S.dot(c, spot, r, colour);
+          S.words(c, undefined, `done ${number(done)} times`);
+        });
+      };
+
+      const draw = (t) => {
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.clearRect(0, 0, 1920, 1080);
+        if (t < 37.3) copies(t);
+        if (t >= 37 && t < 57.8) oneByOne(t);
+        if (t >= 57.3) plain(t);
+      };
+
+      const tl = gsap.timeline({ paused: true });
+      tl.to({ x: 0 }, { x: 1, duration: 66.5, ease: "none" }, 0);
+      const land = (id, when, leave) => {
+        tl.fromTo(`${id} > div`, { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power4.out" }, when);
+        if (leave) tl.to(`${id} > div`, { opacity: 0, filter: "blur(6px)", duration: 0.16, ease: "power2.in" }, leave - 0.18);
+      };
+      tl.to("#s-hook > div", { opacity: 0, filter: "blur(6px)", duration: 0.16, ease: "power2.in" }, 6.2);
+      land("#s-place", 6.55, 13.6);
+      tl.to("#s-real > div", { opacity: 0, duration: 0.16 }, 13.4);
+      land("#s-fork", 13.85, 17.2);
+      land("#s-cut", 13.95, 17.2);
+      land("#s-go", 18.55, 27.5);
+      land("#s-once", 27.75, 36.5);
+      land("#s-apart", 37.2, 57);
+      land("#s-apart-why", 38.1, 46);
+      land("#s-lost", 46.45, 51.4);
+      land("#s-two", 48.35, 51.4);
+      land("#s-never", 51.85, 57);
+      land("#s-plain", 57.8, 66);
+      land("#s-plain-n", 58.9, 66);
+      tl.eventCallback("onUpdate", () => draw(tl.time()));
+      window.__timelines["sheets"] = tl;
+      draw(0);
+    })();
+  </script>
+</template>

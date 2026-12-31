@@ -1,0 +1,38 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #1D3A34; color: #F3E2A0; overflow: hidden; }
+    #root .say { position: absolute; font-family: "Archivo Black"; letter-spacing: -0.015em; line-height: 1.08; }
+    #proof-sheet { position: absolute; left: 110px; top: 250px; width: 1000px; height: 700px; background: #F3E2A0; color: #18232C; box-shadow: 12px 14px 0 rgba(6, 18, 15, 0.35); }
+    #proof-zero { position: absolute; left: 40px; top: -28px; font-size: 520px; line-height: 1; letter-spacing: -0.05em; }
+    #proof-zero-of { position: absolute; left: 470px; top: 90px; width: 490px; font-size: 46px; }
+    #proof-list { position: absolute; left: 60px; top: 470px; width: 900px; font-family: "IBM Plex Mono"; font-weight: 600; font-size: 31px; line-height: 1.5; }
+    #proof-off { left: 1180px; top: 250px; width: 640px; }
+  </style>
+  <div id="root" data-composition-id="proof" data-width="1920" data-height="1080">
+    <div id="proof-head" class="clip say" style="left:110px;top:84px;width:1700px;font-size:60px" data-start="0.1" data-duration="10.3" data-track-index="1"><div>168 forks of programs that were writing. Every append and every read, held to the log.</div></div>
+    <div id="proof-sheet">
+      <div id="proof-zero" class="say">0</div>
+      <div id="proof-zero-of" class="say">faults in 133,739 appends and 32,652 reads</div>
+      <div id="proof-list"><div id="proof-l1"></div><div id="proof-l2"></div><div id="proof-l3"></div></div>
+    </div>
+    <div id="proof-off" class="clip say" data-start="5" data-duration="5.4" data-track-index="2"><div><div id="proof-off-1"><span style="font-size:42px">The same test with branching off, one round:</span><br /><span id="proof-off-n" style="font-size:128px;color:#FF8A7E;letter-spacing:-0.04em"></span><br /><span style="font-size:42px;color:#FF8A7E">faults</span></div><div id="proof-off-2" style="margin-top:44px;font-size:42px">So the check can fail. It has to, there.</div></div></div>
+  </div>
+  <script>
+    (() => {
+      const facts = window.FACTS;
+      const text = (id, value) => { document.getElementById(id).textContent = value; };
+      text("proof-zero-of", `faults in ${facts.appends} appends and ${facts.reads} reads`);
+      text("proof-off-n", facts.off);
+      facts.list.forEach((line, n) => text(`proof-l${n + 1}`, line));
+      document.querySelector("#proof-head > div").textContent = `${facts.forks} forks of programs that were writing. Every append and every read, held to the log.`;
+      const tl = gsap.timeline({ paused: true });
+      tl.to({ x: 0 }, { x: 1, duration: 10.5, ease: "none" }, 0);
+      const land = (what, when) => tl.fromTo(what, { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power4.out" }, when);
+      land("#proof-head > div", 0.15);
+      tl.fromTo("#proof-sheet", { y: 900 }, { y: 0, duration: 0.9, ease: "expo.out" }, 0.5);
+      land("#proof-l1", 1.9); land("#proof-l2", 2.2); land("#proof-l3", 3.5);
+      land("#proof-off-1", 5.05); land("#proof-off-2", 7.4);
+      window.__timelines["proof"] = tl;
+    })();
+  </script>
+</template>

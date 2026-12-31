@@ -1,0 +1,31 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #1D3A34; overflow: hidden; }
+    #end-paper { position: absolute; left: -20px; top: 0; width: 1960px; height: 1080px; background: repeating-linear-gradient(#F3E2A0 0 52px, #A9BFC4 52px 54px); }
+    #end-margin { position: absolute; left: 90px; top: 0; width: 3px; height: 1080px; background: #C9524A; }
+    #end-name { position: absolute; left: 150px; top: 196px; font-family: "Archivo Black"; font-size: 250px; letter-spacing: -0.045em; line-height: 1; color: #18232C; }
+    #end-line { position: absolute; left: 160px; top: 484px; width: 1560px; font-family: "Archivo Black"; font-size: 66px; line-height: 1.1; letter-spacing: -0.015em; color: #18232C; }
+    #end-where { position: absolute; left: 160px; top: 700px; font-family: "IBM Plex Mono"; font-weight: 700; font-size: 44px; color: #18232C; }
+    #end-not { position: absolute; left: 160px; top: 808px; width: 1600px; font-family: "IBM Plex Mono"; font-weight: 600; font-size: 30px; line-height: 1.8; color: #18232C; }
+  </style>
+  <div id="root" data-composition-id="end" data-width="1920" data-height="1080">
+    <div id="end-sheet" style="position:absolute;inset:0">
+      <div id="end-paper"></div>
+      <div id="end-margin"></div>
+      <div id="end-name">Foolscap</div>
+      <div id="end-line">Fork a team of agents mid-work, with the files they share.</div>
+      <div id="end-where">github.com/N-45div/fools-vm</div>
+      <div id="end-not">Measured on virtax 0.1.26, one worker. It does not merge worlds,<br />and what machines tell each other over the network is not forked.</div>
+    </div>
+  </div>
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+      tl.to({ x: 0 }, { x: 1, duration: 9, ease: "none" }, 0);
+      tl.fromTo("#end-sheet", { yPercent: 104 }, { yPercent: 0, duration: 0.9, ease: "power3.inOut" }, 0);
+      const land = (what, when) => tl.fromTo(what, { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power4.out" }, when);
+      land("#end-line", 1.3); land("#end-where", 2.2); land("#end-not", 2.8);
+      window.__timelines["end"] = tl;
+    })();
+  </script>
+</template>
