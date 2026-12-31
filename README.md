@@ -6,7 +6,8 @@ Three agents, each in its own [virtax](https://virtax.dev) machine, work on one
 shared folder. You fork all three while they work. The copies are a whole team
 again: each remembers what it was doing, they see each other's files, and they see
 nothing the first team does from then on. Start the fork twice and you have two
-teams going two ways from the same point in the work.
+teams going two ways from the same point in the work. We went up to twelve teams from
+one point, and to teams of eight.
 
 ```text
              one version of /fools
@@ -31,7 +32,7 @@ copy of a team that misbehaves while the first one works on.
 Five words are used below. The folder is kept as one log, and every change to it makes a new
 **version**: a place in that log. The log has **branches**: machines you start share the main
 one, and a fork gets a new one. The version at which a branch leaves its parent is its
-**cut**. virtax captures one machine at a time, so to fork a team Foolscap makes writes to
+**cut**. A virtax capture is of one machine, so to fork a team Foolscap makes writes to
 the folder wait while its machines are captured: that is a **hold**. The copies of a held
 team go on one new branch together, one of each machine: a **fleet fork**. Second copies of the
 same machines go on a second branch.
@@ -41,33 +42,48 @@ same machines go on a second branch.
 A task is in exactly one place at any moment: in one agent's memory, on the volume
 waiting to be read, inside a `write` that the volume has not done yet, or done. Nothing on the
 volume says what is in a memory. So if a team is forked, no task is lost and none is
-doubled **only if three memories and one volume are copied as of one version**.
+doubled **only if every memory and the volume are copied as of one version**.
 
 [`13-team`](scripts/experiments/13-team.sh) puts that to the test on a real cluster.
-Three machines hand 1,000 numbered tasks to each other and are forked in the middle
+Three machines, or eight, hand 1,000 numbered tasks to each other and are forked in the middle
 of it. Every copy first writes down what is in its memory, and that is held against
 the volume's log. Then the teams work on to the end, and the log is counted:
 
-| How the team was forked | Copied teams | As copied: tasks nowhere / in two places | At the end: done once / never / more than once |
-|---|---|---|---|
-| **With a fleet fork** | 8 | **0 / 0** of 8,000 | **8,000 / 0 / 0** |
-| One machine after the other, with no hold | 4 | **98 / 75** of 4,000 | 971 / 3,029 / 0 |
-| With a hold, on a share that does not branch | 2 | not asked: nothing is cut | 0 / 0 / **2,000** |
+| How the team was forked | Team of | Copied teams | As copied: tasks nowhere / in two places | At the end: done once / never / more than once |
+|---|---|---|---|---|
+| **With a fleet fork**, two teams from each of four points | 3 | 8 | **0 / 0** of 8,000 | **8,000 / 0 / 0** |
+| **With a fleet fork**, four teams from each of two points | 8 | 8 | **0 / 0** of 8,000 | **8,000 / 0 / 0** |
+| **With a fleet fork**, twelve teams from one point | 3 | 12 | **0 / 0** of 12,000 | **12,000 / 0 / 0** |
+| One machine after the other, with no hold | 3 | 5 | **130 / 109** of 5,000 | 1,057 / 3,943 / 0 |
+| One machine after the other, with no hold | 8 | 2 | **263 / 233** of 2,000 | 312 / 1,688 / 0 |
+| With a hold, on a share that does not branch | 3 | 2 | not asked: nothing is cut | 0 / 0 / **2,000** |
 
-The two lower rows are controls. They have to fail, or the experiment does, and they show
+The three lower rows are controls, the first of them from two runs added up. They have to fail, or the experiment does, and they show
 that the check can tell.
 
-- In the second row the captures are a moment apart, and the tasks that moved in that
-  moment are lost or doubled. Its last column is no evidence about timing: without a
+- In the first two of them the captures are a moment apart, and the tasks that moved in that
+  moment are lost or doubled. Their last column is no evidence about timing: without a
   fleet fork each copy is alone on a branch of its own and cannot finish the team's work.
-- The third row is a run of its own, on a service with branching switched off: one round
-  instead of four, and at most 3 handoffs for a task instead of 16, because there every
+- The last row is a run of its own, on a service with branching switched off: one round,
+  and at most 3 handoffs for a task instead of 16, because there every
   copy takes every line and the tasks multiply. The copies write into the files of the
   team they were copied from: it is one set of 1,000 tasks, counted here for each of the
   two copies, and the first team's work is spoiled too.
 
 The agents are programs that follow a rule. No model is asked anything, because what is
-tested is the volume. The raw output is in [`docs/runs`](docs/runs/README.md).
+tested is the volume. What each run printed is in [`docs/runs`](docs/runs/README.md).
+
+**Count it again yourself.** The volume's whole log and every agent's journal, for all the runs in
+that table, are in [`docs/runs/raw`](docs/runs/raw) (6 MB). This takes a few seconds and needs
+Python 3 and nothing else, no build and no cluster:
+
+```sh
+scripts/recount           # the table, counted from the raw logs
+scripts/recount --plant   # harms the evidence in memory, five ways: each must be noticed
+```
+
+[`scripts/recount`](scripts/recount) shares no code with the check that the runs were held to. It reads
+the log byte by byte from its documented form, and comes to the same numbers.
 
 ## What else is shown, and what would have shown it wrong
 
@@ -76,17 +92,19 @@ tested is the volume. The raw output is in [`docs/runs`](docs/runs/README.md).
 | A fork has exactly the past its memory knew | [`11-proof`](scripts/experiments/11-proof.sh): 168 forks in 7 rounds. Every append a program was told of, and the end and the hash of every read, are held to the log afterwards | 133,739 appends and 32,652 reads, **0 faults** | One round with branching off: **138,518 faults** |
 | An append caught in flight is done once on each side | `fools-host check` reads a copy of the log again from its first byte and looks for every operation's number in all of it | 112 appends were under way at a capture and sent again by the copy: each is there once on each side | Tests that give the checker [a store that tells its records wrong](crates/fools-host/tests/recount_tips.rs), and compare it with [a slow one that tries every possibility](crates/fools-host/tests/recount_oracle.rs) |
 | Forks of single machines hold over lost messages, late copies, crashes and restarts | Random runs of up to 40 simulated machines, repeatable from a seed: [`fork.rs`](crates/fools-guest/tests/fork.rs). Fleet forks have seven fixed cases: [`fleet.rs`](crates/fools-guest/tests/fleet.rs) | every branch is exactly what its clients were told | [243 bugs](scripts/mutants) planted in the code, one at a time |
-| The service can be killed under working machines, if it has read its log again within 30 s | [`8-restart`](scripts/experiments/8-restart.sh), and a round of `11-proof` and of `13-team` | no failed write | none |
+| The service can be killed under working machines, if it has read its log again within 30 s | [`8-restart`](scripts/experiments/8-restart.sh), and a round of `11-proof` and of `13-team` | no failed write. The longest wait for writes was 17 s: 49 busy machines on 4 processors | none |
 
 **What it costs** ([`12-cost`](scripts/experiments/12-cost.sh)): an append that is safe on the disk of
 the worker, the server that runs the machines, when it returns takes 1.29 ms at the median,
 against 0.63 ms for `write` and `fdatasync` on the machine's own disk. A copy starts in 427 ms,
-against 137 ms for a machine without the volume. A hold, in which writes wait, lasted 0.3 to
-0.8 s for two machines (`11-proof`). For three (`13-team`, 17 holds in five runs) it lasted 0.7
-to 1.6 s, and once 3.3 s.
+against 137 ms for a machine without the volume. That was on virtax 0.1.26; one run on 0.1.29 gave
+0.91 ms against 0.47, and 416 ms against 299. A hold, in which writes wait, lasted 0.3 to
+0.9 s for two machines (`11-proof`). In the runs of the table it lasted 1.1 to 1.3 s for three machines
+(6 holds), and 2.6 and 4.4 s for eight.
 
-All of it was measured on one worker: 4 virtual CPUs, 16 GB, itself a virtual machine,
-virtax 0.1.26.
+All of it was measured on one worker: 4 virtual CPUs, 16 GB, itself a virtual machine. The team
+forks in the first table ran on virtax 0.1.29. The numbers in the second are from 0.1.26, and
+`11-proof`, `10-fleet`, `9-fork`, `8-restart` and `7-share` passed again on 0.1.29.
 
 ## How it works
 
@@ -140,8 +158,9 @@ promises are in [`DESIGN.md`](crates/fools-store/DESIGN.md).
 | [`crates/fools-guest`](crates/fools-guest) | The FUSE daemon in each machine, `cut`, and the programs the experiments run |
 | [`crates/fools-proto`](crates/fools-proto) | The messages between them, and the agents and witnesses that the experiments run |
 | [`scripts/experiments`](scripts/experiments) | 13 experiments on a real cluster; each makes what it needs and removes it again |
+| [`scripts/recount`](scripts/recount) | Counts the runs of the table above again from their raw logs, in Python |
 | [`scripts/mutants`](scripts/mutants) | Plants known bugs one at a time and reports whether the tests notice |
-| [`video`](video/SPEC.md) | The film's source. Its dots are lines of the log of a `13-team` run |
+| [`video`](video/SPEC.md) | The film's source. Its dots are lines of the log of an earlier `13-team` run, on virtax 0.1.26 |
 | [`site`](site) | The page at [foolscap.dev](https://foolscap.dev), with the film |
 
 If you read one file, read [`committer.rs`](crates/fools-host/src/committer.rs): it is the one
@@ -169,7 +188,7 @@ cargo test -p fools-guest --test fleet
 cargo test -p fools-host --test handoffs --test handoffs_planted
 ```
 
-On a virtax 0.1.26 cluster whose worker you are root on. The worker needs `jq`, `skopeo`, a
+On a virtax 0.1.29 cluster (0.1.26 works too) whose worker you are root on. The worker needs `jq`, `skopeo`, a
 registry at `127.0.0.1:5000` and a file that puts `vx` on the path and signs it in, named by
 `VX_ENV`; where you build you need the Rust target `x86_64-unknown-linux-musl` and `python3`:
 
@@ -184,7 +203,8 @@ On the worker make `/var/lib/fools-host`, give it to the user `virtax-fools-host
 again; [`prepare-host.sh`](infra/agent37-host/prepare-host.sh) is what we ran. Then:
 
 ```sh
-scripts/experiment 13-team       # forks a working team, and checks it
+scripts/experiment 13-team       # forks a working team of three, and checks it
+scripts/experiment 13-team 2 4 1000 16 4000 held 8   # a team of eight, four copies of each cut
 ```
 
 Give the experiments a log of their own (`store` in `cluster.toml`): at the end they read all
@@ -227,7 +247,8 @@ hold that fails is a FAIL.
 - **Nothing is folded yet.** `fools-host` keeps every version, about 5 kB of memory for each
   commit, and reads its whole log before it serves: 24 s for one of 443 MiB. A machine waits
   30 s for it, and then its programs get errors.
-- **Teams of three** are the largest that were tried.
+- **Teams of eight, and twelve teams from one point,** are the largest that were tried: 49 and
+  43 machines of 256 MiB at once, on one worker of 16 GB.
 - **Machines of one volume trust each other**, as they do with every file in it.
 
 The whole list, with numbers, is under "Not guaranteed" in [`docs/service.md`](docs/service.md).
