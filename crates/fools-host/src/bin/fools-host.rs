@@ -11,6 +11,17 @@ use fools_host::flags::{Config, Flags};
 use fools_host::{server, volume::Volume, worker::Worker};
 use tokio::net::TcpListener;
 
+/// What each tool is asked with.
+const USAGE: &str = "the tools read a copy of a volume's log:
+  fools-host check LOG
+  fools-host tree LOG
+  fools-host history LOG DIR
+  fools-host handoffs LOG DIR [FILE]
+  fools-host diff LOG WORLD WORLD
+  fools-host bisect LOG VERSION WORLD COMMAND...
+  fools-host export LOG WORLD DIR
+A WORLD is BRANCH or BRANCH@VERSION. VERSION is one at which COMMAND does not fail.";
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -46,6 +57,7 @@ async fn main() -> Result<()> {
             std::process::exit(i32::from(!found));
         }
         ["export", log, world, dir] => return fools_host::worlds::export_to(std::path::Path::new(log), world, std::path::Path::new(dir)),
+        ["check" | "tree" | "history" | "handoffs" | "diff" | "bisect" | "export", ..] => anyhow::bail!("{USAGE}"),
         _ => {}
     }
     let flags = Flags::parse(arguments.into_iter())?;

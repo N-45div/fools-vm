@@ -302,7 +302,9 @@ with 1 if a path is apart. A file that was moved is told as one removed and one 
 It prints the operation after which COMMAND fails, having tried the version before it as well. If the
 command fails, passes and fails again, that is one of the places and not always the first. Status 126 or
 127, or an end by a signal, is no verdict and stops the search. COMMAND runs as whoever started the tool and is
-not shut in. The log knows sessions, not machines, so it is a session that is named. Each try writes
+not shut in. The log knows sessions, not machines, so it is a session that is named. The cut
+it names is the last one from that history that a copy was started from: it can be another team's, and a capture that
+nobody has started is not in the log. `cut` prints the version of each hold; keep that with the points. Each try writes
 all files out: for a large folder, take a small stretch.
 
 `export LOG WORLD DIR` makes DIR. Set-user-id bits and times are not kept.

@@ -6,7 +6,8 @@ Three agents, each in its own [virtax](https://virtax.dev) machine, work on one
 shared folder. You fork all three while they work. The copies are a whole team
 again: each remembers what it was doing, they see each other's files, and they see
 nothing the first team does from then on. Start the fork twice and you have two
-teams going two ways from the same point in the work. We went up to twelve teams from
+teams going two ways from the same point in the work. If a bad write spoils the team, a search of the folder's
+history finds it, and a [capture from before it](#a-team-started-again-from-before-it-was-spoiled) starts the team again. We went up to twelve teams from
 one point, and to teams of eight.
 
 ```text
@@ -133,6 +134,26 @@ the same tag as that line. None of the 28 teams copied with a fleet fork has suc
 [`scripts/worlds`](scripts/worlds) asks this again of the recorded logs. It needs Rust and no cluster, and
 [this](docs/runs/2027-01-01-worlds.txt) is what it printed.
 
+### A team started again from before it was spoiled
+
+[`14-rescue`](scripts/experiments/14-rescue.sh) does the whole of it on a cluster. A team of three is captured twice
+while it works. Then another machine empties one agent's file, as a script that rotates logs would. No
+call fails, but the others read on from where they were and miss what is written there from then on. Somebody
+captures the team a third time, without having noticed. Then it stops, with most of its work undone.
+
+`bisect` gets a test that knows only what a whole team's folder is like, and names the write. The newest
+capture from before it is started, and as a control the one from after it:
+
+| Team | Tasks done once | Never |
+|---|---|---|
+| The spoiled one | 258 | 742 |
+| **Started from the capture before the write** | **1,000** | **0** |
+| Started from the capture after it | 258 | 742 |
+
+The search took 0.12 s, for 4,030 versions of a small folder, and the team worked again 0.7 s after its start was asked
+for. [A second run](docs/runs/2027-01-01-14-rescue-again.txt) came to the same, but for one task: 257 and 743.
+[This](docs/runs/2027-01-01-14-rescue.txt) is the first.
+
 Where a test fails, passes and fails again, `bisect` finds one such place, not always the first. It
 names the last cut before the fault too: if you kept the points of that fork, you can start the team again
 from there.
@@ -188,7 +209,7 @@ promises are in [`DESIGN.md`](crates/fools-store/DESIGN.md).
 | [`crates/fools-host`](crates/fools-host) | The service on the worker, and the tools that read a log: `check`, `history` and `handoffs` hold it to what was promised, `tree`, `diff`, `bisect` and `export` show it |
 | [`crates/fools-guest`](crates/fools-guest) | The FUSE daemon in each machine, `cut`, and the programs the experiments run |
 | [`crates/fools-proto`](crates/fools-proto) | The messages between them, and the agents and witnesses that the experiments run |
-| [`scripts/experiments`](scripts/experiments) | 13 experiments on a real cluster; each makes what it needs and removes it again |
+| [`scripts/experiments`](scripts/experiments) | 14 experiments on a real cluster; each makes what it needs and removes it again |
 | [`scripts/recount`](scripts/recount) | Counts the runs of the table above again from their raw logs, in Python |
 | [`scripts/worlds`](scripts/worlds) | Compares two recorded worlds, and finds the write that spoiled one |
 | [`scripts/mutants`](scripts/mutants) | Plants known bugs one at a time and reports whether the tests notice |

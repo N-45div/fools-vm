@@ -3,8 +3,8 @@
 # is a file of experiments/ without its .sh. It makes its own network, machines
 # and disks and removes them at the end; KEEP=1 leaves them.
 . "$(dirname "$0")/lib.sh"
-name=${1:?an experiment: $(cd "$root/scripts/experiments" && ls ./*.sh | grep -v common | tr '\n' ' ')}
+name=${1:?an experiment: $(cd "$root/scripts/experiments" && ls ./*.sh | grep -v -e common -e agents | tr '\n' ' ')}
 shift
 words=
 [ $# = 0 ] || words=$(printf '%q ' "$@")
-cat "$root/scripts/experiments/common.sh" "$root/scripts/experiments/$name.sh" | on_vm "KEEP=${KEEP:-} VX_ENV=${VX_ENV:-/root/virtax/env.sh} bash -s -- $words"
+cat "$root/scripts/experiments/common.sh" "$root/scripts/experiments/agents.sh" "$root/scripts/experiments/$name.sh" | on_vm "KEEP=${KEEP:-} VX_ENV=${VX_ENV:-/root/virtax/env.sh} bash -s -- $words"

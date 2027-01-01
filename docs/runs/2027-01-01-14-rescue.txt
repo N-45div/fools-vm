@@ -1,0 +1,62 @@
+
+== a team of 3 has 1000 tasks: mch_1976116631e13636942f mch_9d29171e3b3a88f13d6f mch_20d71dc18777f66bedd4
+released intact=true told=mch_20d71dc18777f66bedd4,mch_9d29171e3b3a88f13d6f,mch_1976116631e13636942f after=504ms
+PASS the hold was intact, and every agent's machine was told of the cut
+capture 1 of the team is of version 1404
+released intact=true told=mch_1976116631e13636942f,mch_9d29171e3b3a88f13d6f,mch_20d71dc18777f66bedd4 after=221ms
+PASS the hold was intact, and every agent's machine was told of the cut
+capture 2 of the team is of version 2802
+
+== another machine empties out-2, which has 42228 bytes
+released intact=true told=mch_1976116631e13636942f,mch_9d29171e3b3a88f13d6f,mch_20d71dc18777f66bedd4 after=207ms
+PASS the hold was intact, and every agent's machine was told of the cut
+capture 3 of the team is of version 3732
+
+== the team works on until it stops
+the agent in mch_1976116631e13636942f knew of 258 tasks done, of 1000
+the agent in mch_9d29171e3b3a88f13d6f knew of 332 tasks done, of 1000
+the agent in mch_20d71dc18777f66bedd4 knew of 258 tasks done, of 1000
+PASS no call of any agent failed
+
+== what is known is that the folder was good at version 1404, and is not now
+version 1404: passes
+version 5433: fails
+version 3418: passes
+version 4425: fails
+version 3921: fails
+version 3669: passes
+version 3795: fails
+version 3732: fails
+version 3700: passes
+version 3716: passes
+version 3724: passes
+version 3728: fails
+version 3726: passes
+version 3727: passes
+version 3728 is where it goes wrong, found in 14 tries of 4030 versions:
+  it set the size of /fools-x36730/r1/out-2 to 0
+  session f6c28058b052e3cce39b5634e9c07860, operation 4
+the search took 119 ms
+PASS it names the write that emptied the file
+PASS the newest capture from before it is the second
+
+== the second capture is started, and as a control the third
+the team of version 2802 works again after 669 ms
+and has stopped after 16775 ms
+
+== a copy of the volume's log, read again from its first byte
+branch 9 "member:f6c28058b052e3cce39b5634e9c07866:0:24:mch_9d29171e3b3a88f13d6fmch_2100dd0b95d0816a1930" from branch 1 at version 0: tip 0, 0 of its own, 0 sessions; 0 of its own in sessions from before the cut, 0 of them also on its parent's side
+sound: 10 branches, 13845 commits: the copy replays, the recount agrees with the store, and one question could have given all the records of each operation id in the volume
+PASS the recount finds the log sound
+world r1: 3 agents on branch 0: 1000 tasks, 4689 lines; at the end 258 done once, 742 never, 0 more than once
+world r1-rescued: 3 agents on branch 2 cut at 2802: 1000 tasks, 9507 lines; as it was copied 109 done, 877 in a memory, 11 on the volume, 3 in a call, 0 nowhere, 0 in two places; at the end 1000 done once, 0 never, 0 more than once
+world r1-late: 3 agents on branch 6 cut at 3732: 1000 tasks, 4689 lines; as it was copied 178 done, 809 in a memory, 8 on the volume, 3 in a call, 2 nowhere, 0 in two places; at the end 258 done once, 742 never, 0 more than once
+PASS the spoiled team never did some of its tasks
+PASS the team from before the write had every task in one place, and did each once
+PASS and nothing else is wrong with it
+PASS the team from after the write never did some of its tasks either
+
+== 14-rescue: ALL PASS
+
+== removing what was made
+left: 0 machines, 0 disks, 0 points, 0 networks

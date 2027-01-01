@@ -38,6 +38,9 @@ Two more from the same evening, on virtax 0.1.29, with no raw log here:
 `2027-01-01-worlds.txt` is what `scripts/worlds` says of the logs above, and
 `2027-01-01-mutants-worlds.txt` what the bugs planted in `diff`, `bisect` and `export` did.
 
+`2027-01-01-14-rescue.txt` and `-again.txt` are two runs of `scripts/experiment 14-rescue`, on virtax 0.1.29: a team
+spoiled by one write, and started again from before it.
+
 ## The runs before them
 
 | File | Made by | What it is |

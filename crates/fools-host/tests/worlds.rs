@@ -432,6 +432,11 @@ fn the_commands_compare_two_worlds_and_find_the_bad_write() {
         assert!(code == 1 && !said.contains("fails") && said.contains("Error: "), "{said}");
     }
 
+    for short in [&["bisect"][..], &["bisect", log, "10", "1"], &["diff", log, "1"], &["export", log]] {
+        let (code, said) = host(short);
+        assert!(code == 1 && said.contains("fools-host bisect LOG VERSION WORLD COMMAND..."), "{said}");
+    }
+
     let out = scratch.0.join("out");
     assert_eq!(host(&["export", log, "1@59", out.to_str().unwrap()]).0, 0);
     assert_eq!(std::fs::read(out.join("config")).unwrap(), b"port = 80\n");
