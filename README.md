@@ -10,14 +10,20 @@ teams going two ways from the same point in the work. If a bad write spoils the 
 history finds it, and a [capture from before it](#a-team-started-again-from-before-it-was-spoiled) starts the team again. We went up to twelve teams from
 one point, and to teams of eight.
 
-**See it with no cluster.** The recorded runs are in the repository. Linux, Rust, and `tar`:
+**See it with no cluster.** The recorded runs are in the repository. On Linux x86-64, with `tar` and no Rust, take `fools` from [the release](https://github.com/N-45div/fools-vm/releases/tag/v0.1.0):
+
+```sh
+chmod +x fools-x86_64-unknown-linux-musl
+./fools-x86_64-unknown-linux-musl try                                          # two worlds compared, and the write that spoiled one
+./fools-x86_64-unknown-linux-musl tree docs/runs/raw/2026-12-31-twelve-copies.tar.xz
+scripts/recount                                                                # the table below, counted again in Python
+```
+
+Or build it, with Rust:
 
 ```sh
 cargo build --release -p fools-host
-fools=target/release/fools
-$fools try                                          # two worlds compared, and the write that spoiled one
-$fools tree docs/runs/raw/2026-12-31-twelve-copies.tar.xz
-scripts/recount                                     # the table below, counted again in Python
+target/release/fools try
 ```
 
 ```text
@@ -141,8 +147,8 @@ version 519 is where it goes wrong, found in 18 tries of 43075 versions:
 
 It is the first task that a copy of agent 3 handed on by itself, after the one it was forked in the middle of: its journal has
 the same tag as that line. None of the 28 teams copied with a fleet fork has such a write.
-[`scripts/worlds`](scripts/worlds) asks this again of the recorded logs. It needs Rust and no cluster, and
-[this](docs/runs/2027-01-01-worlds.txt) is what it printed.
+[`scripts/worlds`](scripts/worlds) asks this again of the recorded logs, and `fools try` asks the same two questions. Neither needs a cluster.
+[This](docs/runs/2027-01-01-worlds.txt) is what `scripts/worlds` printed.
 
 ### A team started again from before it was spoiled
 
@@ -224,7 +230,7 @@ promises are in [`DESIGN.md`](crates/fools-store/DESIGN.md).
 | [`scripts/recount`](scripts/recount) | Counts the runs of the table above again from their raw logs, in Python |
 | [`scripts/worlds`](scripts/worlds) | Compares two recorded worlds, and finds the write that spoiled one |
 | [`scripts/mutants`](scripts/mutants) | Plants known bugs one at a time and reports whether the tests notice |
-| [`video`](video/SPEC.md) | The film's source. Its dots are lines of the log of an earlier `13-team` run, on virtax 0.1.26 |
+| [`video`](video/SPEC.md) | The film's source. Its dots are lines of the log of an earlier `13-team` run, on virtax 0.1.26. The video on the site is that film, then `fools try` and a run of `14-rescue` |
 | [`site`](site) | The page at [foolscap.dev](https://foolscap.dev), with the film |
 
 If you read one file, read [`committer.rs`](crates/fools-host/src/committer.rs): it is the one

@@ -113,12 +113,12 @@
         three while they work. The copies are a whole team again: each remembers what it was doing, they see each other's
         files, and they see nothing the first team does from then on.
       </p>
-      <p class="act"><a href="#film">Watch the film, 1:45</a><a href="https://github.com/N-45div/fools-vm">Read the code</a></p>
+      <p class="act"><a href="#film">Watch the film, 2:35</a><a href="https://github.com/N-45div/fools-vm">Read the code</a></p>
       <video id="film" controls playsinline preload="none" poster="poster.jpg" width="1920" height="1080">
         <source src="film.mp4" type="video/mp4" />
         <track kind="captions" src="captions.vtt" srclang="en" label="English" />
       </video>
-      <p class="under">Every dot that moves is a line of the log of a recorded run. The voice is generated.</p>
+      <p class="under">Every dot that moves is a line of the log of a recorded run. The voice is generated. After the film, the same video shows <code>fools try</code> and a run of <code>14-rescue</code>, as those commands printed them. Waits longer than 1.2 seconds are shortened.</p>
     </header>
 
     <main>
@@ -269,9 +269,12 @@ found in 14 tries of 4030 versions:
 
       <section>
         <h2>Try it</h2>
-        <p>The tests need Linux, Rust 1.89 or later, <code>/dev/fuse</code> and, unless you are root, <code>fusermount3</code>. They need no cluster. These are the tests of the team fork, in one process, on copies that the test makes itself:</p>
+        <p>On Linux x86-64, with <code>tar</code> and no cluster, the release reads the recorded runs. The tests need Rust 1.89 or later, <code>/dev/fuse</code> and, unless you are root, <code>fusermount3</code>:</p>
         <pre role="region" tabindex="0" aria-label="Commands">git clone https://github.com/N-45div/fools-vm
 cd fools-vm
+# fools-x86_64-unknown-linux-musl, from the release:
+chmod +x fools-x86_64-unknown-linux-musl
+./fools-x86_64-unknown-linux-musl try
 cargo test -p fools-guest --test fleet</pre>
         <p>The <a href="https://github.com/N-45div/fools-vm">repository</a> has the rest: running it on a cluster, every guarantee, everything that is not guaranteed, and what each run printed.</p>
       </section>
