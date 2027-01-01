@@ -35,6 +35,9 @@ Two more from the same evening, on virtax 0.1.29, with no raw log here:
 | `2026-12-31-11-proof-0.1.29.txt` | `scripts/experiment 11-proof 7 8 4 all 1000` | 168 forks of programs that write and read |
 | `2026-12-31-12-cost-0.1.29.txt` | `scripts/experiment 12-cost` | What an append and a copy cost |
 
+`2027-01-01-worlds.txt` is what `scripts/worlds` says of the logs above, and
+`2027-01-01-mutants-worlds.txt` what the bugs planted in `diff`, `bisect` and `export` did.
+
 ## The runs before them
 
 | File | Made by | What it is |

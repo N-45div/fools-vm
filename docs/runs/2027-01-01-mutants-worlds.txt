@@ -1,0 +1,16 @@
+unmodified copy, checkers: green, 153 tests
+
+MUTANT                                     OUTCOME        FAILED TESTS, OR A NOTE
+worlds-version-before-a-cut                caught         the_common_version_is_the_newest_in_both_histories
+worlds-common-of-one-side                  caught         the_common_version_is_the_newest_in_both_histories
+worlds-permissions-untold                  caught         what_is_told_of_two_worlds_makes_them_from_their_common_past
+worlds-apart-told-as-alike                 caught         each_change_is_told_of_the_world_that_made_it the_commands_compare_two_worlds_and_find_the_bad_write what_is_told_of_two_worlds_makes_them_from_their_common_past
+worlds-removed-directory-untold            caught         a_file_in_a_directory_the_other_world_removed_is_apart
+worlds-control-codes-shown                 caught         a_name_with_control_codes_is_shown_without_them
+worlds-export-keeps-set-user-id            caught         an_exported_world_has_the_files_of_that_version
+worlds-search-ends-early                   caught         the_search_finds_the_first_version_that_fails
+worlds-search-takes-the-end-as-failing     caught         the_commands_compare_two_worlds_and_find_the_bad_write the_search_finds_the_first_version_that_fails
+worlds-no-verdict-is-a-failure             caught         the_commands_compare_two_worlds_and_find_the_bad_write
+worlds-cut-after-the-fault                 caught         the_last_cut_before_a_fault_is_one_of_this_worlds_past
+
+caught 11 of 11; survivors: none

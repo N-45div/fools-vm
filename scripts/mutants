@@ -2,8 +2,8 @@
 # Plants known bugs in a copy of the crates, one at a time, and reports whether
 # the tests notice. A bug in the store is run against the store's tests, one in
 # the service against those of the protocol, the host and the guest, and one in
-# what reads the journals of a run against the tests that use it: nothing else
-# calls it. The real tree is only read. The guest's tests need /dev/fuse to
+# what reads the journals of a run, or compares worlds, against the tests that use
+# it: nothing else calls it. The real tree is only read. The guest's tests need /dev/fuse to
 # notice all.
 #
 #   scripts/mutants              every mutant
@@ -1299,6 +1299,54 @@ mutant handoffs-journal-without-end handoffs.rs \
     '_ => Err("it has no end: the agent had not stopped when its journal was taken".into()),' \
     '_ => Ok(Journal { entries, again, plan }),'
 
+# ---- what compares worlds: worlds.rs ----
+
+mutant worlds-version-before-a-cut worlds.rs \
+    'seq: from.seq.min(at.seq) };' \
+    'seq: from.seq };'
+
+mutant worlds-common-of-one-side worlds.rs \
+    'seq: one.seq.min(two.seq) });' \
+    'seq: one.seq.max(two.seq) });'
+
+mutant worlds-permissions-untold worlds.rs \
+    '(a.kind, a.mode, a.size) == (b.kind, b.mode, b.size)' \
+    '(a.kind, a.size) == (b.kind, b.size)'
+
+mutant worlds-apart-told-as-alike worlds.rs \
+    '(false, false) if same(store, (a, one), (b, two))? => Who::Alike,' \
+    '(false, false) if one.is_some() == two.is_some() => Who::Alike,'
+
+mutant worlds-removed-directory-untold worlds.rs \
+    '(false, true) if one.is_some() && homeless(path, &in_b) => Who::Apart,' \
+    '(false, true) if false => Who::Apart,'
+
+mutant worlds-control-codes-shown worlds.rs \
+    'if c.is_control() {' \
+    'if false {'
+
+mutant worlds-export-keeps-set-user-id worlds.rs \
+    'attr.mode & 0o777
+        };' \
+    'attr.mode
+        };'
+
+mutant worlds-search-ends-early worlds.rs \
+    'while fails - passes > 1 {' \
+    'while fails - passes > 2 {'
+
+mutant worlds-search-takes-the-end-as-failing worlds.rs \
+    'if from >= to || good(to)? {' \
+    'if from >= to {'
+
+mutant worlds-no-verdict-is-a-failure worlds.rs \
+    '.filter(|code| !matches!(code, 126 | 127))' \
+    ''
+
+mutant worlds-cut-after-the-fault worlds.rs \
+    'from.seq < bad &&' \
+    'from.seq <= bad &&'
+
 crate=fools-proto
 
 mutant agent-says-the-call-is-in-hand handoff.rs \
@@ -1347,7 +1395,7 @@ wanted() {
 run_tests() {
     local packages=(-p fools-store)
     [ "$1" = store ] || packages=(-p fools-proto -p fools-host -p fools-guest)
-    [ "$1" != checkers ] || packages+=(--lib --test history --test handoffs --test handoffs_planted)
+    [ "$1" != checkers ] || packages+=(--lib --test history --test handoffs --test handoffs_planted --test worlds)
     failed=
     if ! cargo test --locked "${packages[@]}" --no-run >"$work/out" 2>&1; then
         outcome=build-error

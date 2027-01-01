@@ -19,6 +19,7 @@ from then on neither sees what the other does.
 | `fools-host/src/check.rs` | `fools-host check LOG`: reads a copy of the log again |
 | `fools-host/src/history.rs` | `fools-host history LOG DIR`: holds what programs in the machines were told to the log |
 | `fools-host/src/handoffs.rs` | `fools-host handoffs LOG DIR`: holds teams of agents that hand tasks to each other to one law |
+| `fools-host/src/worlds.rs` | `fools-host diff`, `bisect`, `export`: what two worlds did, and where one went wrong |
 | `fools-proto/src/handoff.rs` | Such an agent as a state machine, its lines and its journal |
 | `fools-proto/src/witness.rs` | The lines a witness appends, and the journal it keeps of what it was told |
 | `fools-guest/src/link.rs` | One connection, from the daemon's side |
@@ -285,6 +286,26 @@ universes and members. The recount holds the list of branches to the rules above
 a universe that is cut where another of its fleet is not, a member of no universe,
 two members of one universe that are copies of one memory.
 
+## Comparing worlds
+
+`fools-host diff`, `bisect` and `export` (`fools-host/src/worlds.rs`) read a copy of a log through
+the store, which answers at any version. A world is `BRANCH`, at its tip, or `BRANCH@VERSION`; a
+version from before the branch's cut is its parent's.
+
+`diff LOG A B` finds the newest version in the history of both and compares each world with it, path
+by path: kind, permissions and bytes, not times. A path is told as changed by A alone, by B alone, by both
+alike, or by both and apart. Something one world has in a directory that the other removed is apart too. It ends
+with 1 if a path is apart. A file that was moved is told as one removed and one new.
+
+`bisect LOG VERSION WORLD COMMAND...` writes the folder as it was into a new directory under
+`TMPDIR` and runs COMMAND there, at VERSION, at the world's end, and then halving what is between.
+It prints the operation after which COMMAND fails, having tried the version before it as well. If the
+command fails, passes and fails again, that is one of the places and not always the first. Status 126 or
+127, or an end by a signal, is no verdict and stops the search. COMMAND runs as whoever started the tool and is
+not shut in. The log knows sessions, not machines, so it is a session that is named. Each try writes
+all files out: for a large folder, take a small stretch.
+
+`export LOG WORLD DIR` makes DIR. Set-user-id bits and times are not kept.
 ## Two operations under one number
 
 That an operation is done once rests on no two sharing a session, a number and a

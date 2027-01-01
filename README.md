@@ -91,7 +91,7 @@ the log byte by byte from its documented form, and comes to the same numbers.
 |---|---|---|---|
 | A fork has exactly the past its memory knew | [`11-proof`](scripts/experiments/11-proof.sh): 168 forks in 7 rounds. Every append a program was told of, and the end and the hash of every read, are held to the log afterwards | 133,739 appends and 32,652 reads, **0 faults** | One round with branching off: **138,518 faults** |
 | An append caught in flight is done once on each side | `fools-host check` reads a copy of the log again from its first byte and looks for every operation's number in all of it | 112 appends were under way at a capture and sent again by the copy: each is there once on each side | Tests that give the checker [a store that tells its records wrong](crates/fools-host/tests/recount_tips.rs), and compare it with [a slow one that tries every possibility](crates/fools-host/tests/recount_oracle.rs) |
-| Forks of single machines hold over lost messages, late copies, crashes and restarts | Random runs of up to 40 simulated machines, repeatable from a seed: [`fork.rs`](crates/fools-guest/tests/fork.rs). Fleet forks have seven fixed cases: [`fleet.rs`](crates/fools-guest/tests/fleet.rs) | every branch is exactly what its clients were told | [243 bugs](scripts/mutants) planted in the code, one at a time |
+| Forks of single machines hold over lost messages, late copies, crashes and restarts | Random runs of up to 40 simulated machines, repeatable from a seed: [`fork.rs`](crates/fools-guest/tests/fork.rs). Fleet forks have seven fixed cases: [`fleet.rs`](crates/fools-guest/tests/fleet.rs) | every branch is exactly what its clients were told | [254 bugs](scripts/mutants) planted in the code, one at a time |
 | The service can be killed under working machines, if it has read its log again within 30 s | [`8-restart`](scripts/experiments/8-restart.sh), and a round of `11-proof` and of `13-team` | no failed write. The longest wait for writes was 17 s: 49 busy machines on 4 processors | none |
 
 **What it costs** ([`12-cost`](scripts/experiments/12-cost.sh)): an append that is safe on the disk of
@@ -105,6 +105,37 @@ against 137 ms for a machine without the volume. That was on virtax 0.1.26; one 
 All of it was measured on one worker: 4 virtual CPUs, 16 GB, itself a virtual machine. The team
 forks in the first table ran on virtax 0.1.29. The numbers in the second are from 0.1.26, and
 `11-proof`, `10-fleet`, `9-fork`, `8-restart` and `7-share` passed again on 0.1.29.
+
+## Choose a world, or find where one went wrong
+
+Every version of every branch can still be read, so a log can be asked about afterwards. These tools
+read a copy of it and change nothing:
+
+```sh
+fools-host tree LOG                           # the branches, and which was cut from which
+fools-host diff LOG 2 6                       # what each of two worlds did since they parted
+fools-host bisect LOG VERSION 2 COMMAND...    # the operation after which COMMAND fails
+fools-host export LOG 2@1500 DIR              # the folder as branch 2 had it at version 1500
+```
+
+`diff` tells the paths only one world changed from those that both did, and of these the ones that
+are not alike. `bisect` runs a test of yours in the folder as it was at one version after
+another, and halves what is left. We asked it about the control in the last row of the first table, where the
+copies write into the first team's files: which write was the first to hand a task on a second time?
+
+```text
+version 519 is where it goes wrong, found in 18 tries of 43075 versions:
+  it wrote 34 bytes at byte 5644 of /fools-x4101279/r1/out-3
+```
+
+It is the first task that a copy of agent 3 handed on by itself, after the one it was forked in the middle of: its journal has
+the same tag as that line. None of the 28 teams copied with a fleet fork has such a write.
+[`scripts/worlds`](scripts/worlds) asks this again of the recorded logs. It needs Rust and no cluster, and
+[this](docs/runs/2027-01-01-worlds.txt) is what it printed.
+
+Where a test fails, passes and fails again, `bisect` finds one such place, not always the first. It
+names the last cut before the fault too: if you kept the points of that fork, you can start the team again
+from there.
 
 ## How it works
 
@@ -154,11 +185,12 @@ promises are in [`DESIGN.md`](crates/fools-store/DESIGN.md).
 | | |
 |---|---|
 | [`crates/fools-store`](crates/fools-store) | The versioned, branchable log. No unsafe code, no network, no virtax |
-| [`crates/fools-host`](crates/fools-host) | The service on the worker, and four tools that read a log: `check`, `tree`, `history`, `handoffs` |
+| [`crates/fools-host`](crates/fools-host) | The service on the worker, and the tools that read a log: `check`, `history` and `handoffs` hold it to what was promised, `tree`, `diff`, `bisect` and `export` show it |
 | [`crates/fools-guest`](crates/fools-guest) | The FUSE daemon in each machine, `cut`, and the programs the experiments run |
 | [`crates/fools-proto`](crates/fools-proto) | The messages between them, and the agents and witnesses that the experiments run |
 | [`scripts/experiments`](scripts/experiments) | 13 experiments on a real cluster; each makes what it needs and removes it again |
 | [`scripts/recount`](scripts/recount) | Counts the runs of the table above again from their raw logs, in Python |
+| [`scripts/worlds`](scripts/worlds) | Compares two recorded worlds, and finds the write that spoiled one |
 | [`scripts/mutants`](scripts/mutants) | Plants known bugs one at a time and reports whether the tests notice |
 | [`video`](video/SPEC.md) | The film's source. Its dots are lines of the log of an earlier `13-team` run, on virtax 0.1.26 |
 | [`site`](site) | The page at [foolscap.dev](https://foolscap.dev), with the film |
@@ -234,6 +266,7 @@ hold that fails is a FAIL.
 ## What it does not do
 
 - **No merge.** A fork's changes stay on its branch. You choose a world; nothing joins two.
+  `fools-host diff` says which files both changed.
 - **Only the volume is cut at one version.** A message that one machine sends another over the
   network between their captures is in one memory and not in the other. An agent waiting for
   a model's answer when it is forked has to ask again.

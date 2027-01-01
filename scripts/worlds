@@ -1,0 +1,43 @@
+#!/bin/bash
+# Asks the logs of the recorded runs (docs/runs/raw) what `fools-host diff` and `bisect` are for.
+# Needs Rust, and neither a cluster nor /dev/fuse.
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cargo build --quiet --release -p fools-host --manifest-path "$root/Cargo.toml"
+host=${CARGO_TARGET_DIR:-$root/target}/release/fools-host
+for run in no-branches twelve-copies teams-of-three teams-of-eight; do
+    mkdir "$work/$run"
+    tar xJf "$root/docs/runs/raw/2026-12-31-$run.tar.xz" -C "$work/$run"
+done
+cd "$work"
+
+# The question, run in the folder as it was: has no task been handed on twice at one step?
+# A line of an outbox is a task, the number of its handoff, from whom, to whom, and a tag. The line
+# that says a task is done is to 00 and has the number of its last handoff again, so it is counted
+# apart. Each round has a directory and tasks of its own. An outbox only grows, so once a task is
+# there twice, it stays so.
+cat >whole <<'EOF'
+ls */*/out-* >/dev/null 2>&1 || exit 0
+! awk '{ round = FILENAME; sub(/[^\/]*$/, "", round); print round, $1, $2, $4 == "00" }' */*/out-* | sort | uniq -d | grep -q .
+EOF
+
+echo "== Two of the twelve teams that were started from one point: what did each do since?"
+"$host" diff twelve-copies/volume.log 2 6 || true
+echo
+echo "== On a share that does not branch: which write was the first to hand a task on a second time?"
+"$host" bisect no-branches/volume.log 0 0 sh "$work/whole"
+echo
+echo "== The same question of every team copied by a fleet fork"
+teams=0 spoiled=0
+for run in twelve-copies teams-of-three teams-of-eight; do
+    for branch in $("$host" tree $run/volume.log | sed -n 's/.*branch \([0-9]*\) fleet .*/\1/p'); do
+        teams=$((teams + 1))
+        said=$("$host" bisect $run/volume.log 0 "$branch" sh "$work/whole") || true
+        # Only this says that it was asked at both ends and passed.
+        [[ $said == *"it does not fail at version"* ]] || { spoiled=$((spoiled + 1)); echo "$run, branch $branch:"; echo "$said"; }
+    done
+done
+echo "$teams teams, $spoiled with such a write"
+[ "$teams" -gt 0 ] && [ "$spoiled" = 0 ]

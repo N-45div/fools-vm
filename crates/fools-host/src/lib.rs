@@ -12,6 +12,8 @@
 //! * [`handoffs`]: holds a team's memories and the volume to one law, that a task is in one
 //!   place and is done once; `fools-host handoffs LOG DIR`.
 //! * [`tree`]: the branches of a log as a tree, with fleets; `fools-host tree LOG`.
+//! * [`worlds`]: what two worlds did to the files, and the operation after which one went wrong;
+//!   `fools-host diff`, `bisect` and `export`.
 //!
 //! `docs/service.md` says what machines can count on.
 
@@ -26,3 +28,4 @@ pub mod server;
 pub mod tree;
 pub mod volume;
 pub mod worker;
+pub mod worlds;
