@@ -243,6 +243,21 @@ after=1451ms</pre>
       </section>
 
       <section>
+        <h2>A spoiled team, started again</h2>
+        <p>
+          We let another machine empty one agent's file while a team of three worked. No call failed, and the team came to a stop
+          with 258 of its 1,000 tasks done. A search of the folder's history named the write in 0.12&nbsp;s:
+        </p>
+        <pre role="region" tabindex="0" aria-label="Output of fools-host bisect">version 3728 is where it goes wrong,
+found in 14 tries of 4030 versions:
+  it set the size of /fools-x36730/r1/out-2 to 0</pre>
+        <p>
+          Started from the capture before that write, the team did all 1,000, each once. Started from the capture after it, it
+          stopped at 258 again.
+        </p>
+      </section>
+
+      <section>
         <h2>What it does not do</h2>
         <ul class="limits">
           <li><b>No merge.</b> A fork's changes stay on its branch. You choose a world; nothing joins two. A tool says which files both changed.</li>
