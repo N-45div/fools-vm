@@ -3,9 +3,10 @@
 ```text
 GOAL:    a systems engineer understands in 100 s what forks here that did not fork before, and
          believes it, because every move on screen is a line of a real log.
-OUTPUT:  HyperFrames, 1920 x 1080, 30 fps, 105.5 s, a voice and no music.
-         The video on the site is that film, then the output of `fools try` and of one run of
-         `14-rescue`, 154.6 s in all. Waits in that run longer than 1.2 s are shown as 1.2 s.
+OUTPUT:  The video on the site is the recording of `fools try` and of one run of `14-rescue`,
+         cut in Blender, 149.5 s, with a generated voice. The picture is what those commands
+         printed. Result screens are held so they can be read.
+         The older film below is kept as its source. It is no longer the video on the site.
 LOOK:    a sheet of foolscap: ruled legal paper (#F3E2A0), rules #A9BFC4 every 25 units, one red
          margin line #C9524A, on a desk of blotter green (#1D3A34, flat, no gradient).
          Ink #18232C. Lost = red #C8281E, a hole in the paper. Doubled = blue #1D4FD8, two dots
