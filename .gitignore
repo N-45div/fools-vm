@@ -1,3 +1,5 @@
 target/
 _amplify-research/
 .claude/
+
+__pycache__/

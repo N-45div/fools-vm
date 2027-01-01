@@ -43,13 +43,11 @@ window.DONE = {
 };
 `);
 
-const clock = (s) => `00:${String(Math.floor(s / 60)).padStart(2, "0")}:${(s % 60).toFixed(3).padStart(6, "0")}`;
-const { lines } = JSON.parse(readFileSync(here("../video/assets/voice.json"), "utf8"));
-writeFileSync(here("captions.vtt"), "WEBVTT\n\n" + lines.map((line) => `${clock(line.from)} --> ${clock(line.to + 0.3)}\n${line.text}\n`).join("\n"));
+// captions.vtt is written by video/live/mix.py, from the lines of the session on the site.
 
 if (process.argv[2] === "film") {
-  const film = here("../video/renders/foolscap.mp4");
+  const film = here("../video/renders/foolscap-live.mp4");
   const ffmpeg = (...said) => execFileSync("ffmpeg", ["-v", "error", "-y", ...said], { stdio: "inherit" });
   ffmpeg("-i", film, "-c:v", "libx264", "-preset", "slow", "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", here("film.mp4"));
-  ffmpeg("-ss", "33.6", "-i", film, "-frames:v", "1", "-q:v", "3", here("poster.jpg"));
+  ffmpeg("-ss", "80", "-i", film, "-frames:v", "1", "-q:v", "3", here("poster.jpg"));
 }

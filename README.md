@@ -230,7 +230,7 @@ promises are in [`DESIGN.md`](crates/fools-store/DESIGN.md).
 | [`scripts/recount`](scripts/recount) | Counts the runs of the table above again from their raw logs, in Python |
 | [`scripts/worlds`](scripts/worlds) | Compares two recorded worlds, and finds the write that spoiled one |
 | [`scripts/mutants`](scripts/mutants) | Plants known bugs one at a time and reports whether the tests notice |
-| [`video`](video/SPEC.md) | The older film's source. The video on the site is the recording of `fools try` and of one run of `14-rescue` |
+| [`video`](video/SPEC.md) | The older film's source. The video on the site is a live session on virtax, shown in a Blender scene |
 | [`site`](site) | The page at [foolscap.dev](https://foolscap.dev), with the film |
 
 If you read one file, read [`committer.rs`](crates/fools-host/src/committer.rs): it is the one

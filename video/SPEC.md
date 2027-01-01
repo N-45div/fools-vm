@@ -3,9 +3,10 @@
 ```text
 GOAL:    a systems engineer understands in 100 s what forks here that did not fork before, and
          believes it, because every move on screen is a line of a real log.
-OUTPUT:  The video on the site is the recording of `fools try` and of one run of `14-rescue`,
-         cut in Blender, 149.5 s, with a generated voice. The picture is what those commands
-         printed. Result screens are held so they can be read.
+OUTPUT:  The video on the site is a live session on virtax (`scripts/demo`), 117.4 s. A script
+         types the commands. The shell and each team's view are drawn from what came back, then
+         shown on screens in a Blender scene whose camera follows the session. The last wait is
+         sped up, and the picture says so. The voice is generated.
          The older film below is kept as its source. It is no longer the video on the site.
 LOOK:    a sheet of foolscap: ruled legal paper (#F3E2A0), rules #A9BFC4 every 25 units, one red
          margin line #C9524A, on a desk of blotter green (#1D3A34, flat, no gradient).

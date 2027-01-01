@@ -1,31 +1,46 @@
 WEBVTT
 
-00:00:00.500 --> 00:00:06.570
-This is a recording of Foolscap. Three agents share one folder, and the folder forks with the machines.
+00:00:00.400 --> 00:00:09.990
+This is Foolscap, live on virtax. Three agents, each in its own microVM, and one folder they all share. The file I just made tells them to start.
 
-00:00:07.400 --> 00:00:10.400
-This command reads the recorded runs. It needs no cluster.
+00:00:10.400 --> 00:00:21.270
+The agents here are small programs, passing a thousand tasks around. Each one writes a line in its own file, and the others read it and carry on. Everything they know about each other is in this folder.
 
-00:00:10.500 --> 00:00:15.290
-The search names version 519. That write handed a task on a second time.
+00:00:21.700 --> 00:00:24.250
+Inside a machine, it's just files.
 
-00:00:17.200 --> 00:00:20.710
-On the cluster, a team of three is captured twice while it works.
+00:00:24.600 --> 00:00:39.310
+Now, the hard part: copying a team while it works. Fork the machines one by one, and each copy remembers a different folder. So Foolscap makes the writes wait, captures all three machines and the folder at one version, and lets go. Under a second.
 
-00:00:41.000 --> 00:00:44.830
-Another machine empties one agent's file. No call fails.
+00:00:39.700 --> 00:00:50.890
+From that capture I start a second team. Three new machines, waking up in the middle of the same work, on their own branch of the folder. The files are not copied. The branch just remembers where it split off.
 
-00:01:18.300 --> 00:01:21.490
-The team stops, with most of its tasks undone.
+00:00:51.300 --> 00:00:55.130
+So the copy can try a plan B, and the first team never sees it.
 
-00:01:21.800 --> 00:01:29.150
-The search is given a test of a whole team. It names version 39104. That write set the file to size zero.
+00:00:55.600 --> 00:01:00.390
+Now let's break something. A machine outside the team empties one agent's file.
 
-00:02:14.300 --> 00:02:19.730
-Started from the capture before that write, the team finishes all one thousand tasks, each once.
+00:01:00.800 --> 00:01:13.590
+No error. Nothing crashes. But that file was how work got handed over, so watch the first team. The count drops, it creeps along, and then it stops for good. The copy split off before that write, so it keeps going.
 
-00:02:20.000 --> 00:02:24.150
-Started from the capture after it, the team stops at 259.
+00:01:13.900 --> 00:01:23.170
+So which write did it? Foolscap keeps every version of the folder. I give it one test, is this team's work still whole, and it halves the history until one write is left.
 
-00:02:26.000 --> 00:02:29.510
-Foolscap. The code and the recording are in the repository.
+00:01:23.500 --> 00:01:29.250
+There it is. This file, set to size zero. And it points at our capture, from just before.
+
+00:01:29.500 --> 00:01:36.530
+So I start the team again from there. In about a second, three machines are back, with everything they had done, and without the bad write.
+
+00:01:37.200 --> 00:01:42.630
+I've sped up this wait. The copy has already finished all thousand tasks, each done once.
+
+00:01:42.900 --> 00:01:45.130
+The rescued team is still climbing.
+
+00:01:45.450 --> 00:01:49.280
+And the rescued team gets there too. The first one is still stuck.
+
+00:01:49.700 --> 00:01:56.730
+virtax forks the machines. Foolscap makes the folder fork with them. It's open source, at foolscap dot dev.

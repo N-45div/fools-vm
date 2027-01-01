@@ -1,0 +1,17 @@
+[
+  ["a1", "This is Foolscap, live on virtax. Three agents, each in its own microVM, and one folder they all share. The file I just made tells them to start."],
+  ["a2", "The agents here are small programs, passing a thousand tasks around. Each one writes a line in its own file, and the others read it and carry on. Everything they know about each other is in this folder."],
+  ["b1", "Inside a machine, it's just files."],
+  ["c1", "Now, the hard part: copying a team while it works. Fork the machines one by one, and each copy remembers a different folder. So Foolscap makes the writes wait, captures all three machines and the folder at one version, and lets go. Under a second."],
+  ["d1", "From that capture I start a second team. Three new machines, waking up in the middle of the same work, on their own branch of the folder. The files are not copied. The branch just remembers where it split off."],
+  ["e1", "So the copy can try a plan B, and the first team never sees it."],
+  ["f1", "Now let's break something. A machine outside the team empties one agent's file."],
+  ["f2", "No error. Nothing crashes. But that file was how work got handed over, so watch the first team. The count drops, it creeps along, and then it stops for good. The copy split off before that write, so it keeps going."],
+  ["g1", "So which write did it? Foolscap keeps every version of the folder. I give it one test, is this team's work still whole, and it halves the history until one write is left."],
+  ["g2", "There it is. This file, set to size zero. And it points at our capture, from just before."],
+  ["h1", "So I start the team again from there. In about a second, three machines are back, with everything they had done, and without the bad write."],
+  ["i1", "I've sped up this wait. The copy has already finished all thousand tasks, each done once."],
+  ["i1b", "The rescued team is still climbing."],
+  ["i2", "And the rescued team gets there too. The first one is still stuck."],
+  ["j1", "virtax forks the machines. Foolscap makes the folder fork with them. It's open source, at foolscap dot dev."]
+]
