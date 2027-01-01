@@ -10,6 +10,16 @@ teams going two ways from the same point in the work. If a bad write spoils the 
 history finds it, and a [capture from before it](#a-team-started-again-from-before-it-was-spoiled) starts the team again. We went up to twelve teams from
 one point, and to teams of eight.
 
+**See it with no cluster.** The recorded runs are in the repository. Linux, Rust, and `tar`:
+
+```sh
+cargo build --release -p fools-host
+fools=target/release/fools
+$fools try                                          # two worlds compared, and the write that spoiled one
+$fools tree docs/runs/raw/2026-12-31-twelve-copies.tar.xz
+scripts/recount                                     # the table below, counted again in Python
+```
+
 ```text
              one version of /fools
                      │
@@ -210,6 +220,7 @@ promises are in [`DESIGN.md`](crates/fools-store/DESIGN.md).
 | [`crates/fools-guest`](crates/fools-guest) | The FUSE daemon in each machine, `cut`, and the programs the experiments run |
 | [`crates/fools-proto`](crates/fools-proto) | The messages between them, and the agents and witnesses that the experiments run |
 | [`scripts/experiments`](scripts/experiments) | 14 experiments on a real cluster; each makes what it needs and removes it again |
+| [`fools`](crates/fools-host/src/bin/fools.rs) | Reads a log, or a recorded run, with no cluster: `check`, `tree`, `diff`, `bisect`, `export`, `try` |
 | [`scripts/recount`](scripts/recount) | Counts the runs of the table above again from their raw logs, in Python |
 | [`scripts/worlds`](scripts/worlds) | Compares two recorded worlds, and finds the write that spoiled one |
 | [`scripts/mutants`](scripts/mutants) | Plants known bugs one at a time and reports whether the tests notice |

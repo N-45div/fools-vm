@@ -1,0 +1,16 @@
+name: check
+on:
+  push:
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89
+      - name: the store, and the tools that read a log
+        run: cargo test --locked -p fools-store -p fools-host
+      - name: the recorded runs, counted again
+        run: scripts/recount && scripts/recount --plant
+      - name: two worlds compared, and the write that spoiled one
+        run: scripts/worlds
